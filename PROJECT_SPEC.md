@@ -1,9 +1,13 @@
 # RolloStake Project Specification
 
-**Version:** 0.2
-**Status:** Initial evidence-based baseline
+**Version:** 0.4
+**Status:** Evidence-based implementation contract
 **Baseline date:** 2026-09-03
 **Implementation update:** 2026-09-11 — automated UEFA context import and audited weekly publication
+**Documentation audit:** 2026-09-17 — executable-odds safeguards, guarded
+settlement/void behavior, agent runbook, and date-scoped weekly commands
+**Implementation update:** 2026-10-02 — bounded fit recovery, persisted model
+eligibility, and automatic exclusion of unsupported split goal lines
 **Scope:** Production weekly prediction workflow, persistent data, official cards,
 settlement, dashboard, and isolated research tooling.
 
@@ -40,13 +44,13 @@ Primary evidence:
   parlays, and dashboard generation.
 - `scripts/import_match_results.py` and `utils/match_resolver.py` — guarded
   settlement and time handling.
-- `WEEKLY_AGENT_HANDOFF.md` and `AGENTS.md` — approved operating contract.
+- `AGENTS.md` and `docs/AGENT_START_HERE.md` — repository scope, task routing,
+  write boundaries, and agent completion protocol.
+- `WEEKLY_AGENT_HANDOFF.md` — approved full-weekly execution and audit contract.
 - `tests/test_*.py` — currently automated safeguards.
 
-`README.md` contains useful historical background, but parts of its status and
-"What's Missing" sections predate the current range, settlement, Parley, and
-context-evidence implementations. It is not authoritative where it conflicts
-with the sources above.
+`README.md` is a human-oriented overview and repository map. It is not
+authoritative where it conflicts with the sources above.
 
 ## 2. Product definition
 
@@ -64,7 +68,7 @@ RolloStake does not:
 - place wagers or connect to an exchange for execution;
 - guarantee wins or treat a model edge as proof of profit;
 - copy a friend's selections as official picks;
-- use unsupported quarter Asian-handicap lines;
+- use unsupported quarter lines in Asian handicaps, match totals, or team totals;
 - fabricate unresolved fixtures during the normal odds workflow;
 - claim performance improvement before the relevant picks have settled; or
 - promote research configurations into production automatically.
@@ -128,8 +132,8 @@ The official card may use:
 
 Whole and half lines are supported by the single-result settlement model.
 Whole lines can settle as a push. Any line requiring split half-win or
-half-loss accounting must be excluded; the current importer explicitly rejects
-quarter Asian handicaps.
+half-loss accounting must be excluded. Import, candidate generation, and
+publication reject quarter lines in `OU`, `TT`, and `AH` automatically.
 
 ## 5. System architecture and data flow
 
@@ -164,12 +168,13 @@ migrations. The persistent entities are:
 |---|---|
 | `matches` | Fixtures, kickoff, league, score, status, and fatigue summary. |
 | `odds` | Bookmaker market selections, decimal prices, implied probability, and collection time. |
-| `predictions` | One current model prediction per match, including lambdas and market probabilities. |
+| `predictions` | One current model prediction per match, including lambdas, market probabilities, `model_status`, `model_league`, and `training_matches`. |
 | `prediction_adjustment_layers` | Per-match, per-layer before/after lambdas, notes, activity, and evidence state. |
 | `picks` | Official single selections, band, price, probability, edge, stake, status, and denormalized settlement. |
 | `results` | Auditable settled single-pick history and P&L. |
 | `bankroll` | Optional weekly bankroll snapshots; live band banks are currently derived from configured bank plus settled results. |
 | `team_news` | Current injury/suspension context and source metadata. |
+| `team_news_coverage` | Per-team proof that a news source was checked, including valid zero-injury checks. |
 | `squad_players` | Current player-level roster snapshot. |
 | `squad_depth` | Per-team positional counts and roster coverage. |
 | `parley_slips` | Separate multi-leg stake, price, probability, status, and P&L. |
@@ -185,6 +190,21 @@ Kickoff strings may be local naive timestamps or UTC ISO timestamps.
 times and played dates must use `Asia/Macau` (UTC+8).
 
 ## 7. Ingestion and model requirements
+
+### 7.0 Completed domestic history
+
+**Implemented:** `scripts/update_historical.py` fetches configured historical
+seasons plus the current season for all five production leagues and their
+feeder divisions. It normalizes promoted-club aliases, validates every source
+scope before writing, and upserts the combined result only after all scopes
+succeed. `--dry-run` performs the same fetch, normalization, and validation
+without changing SQLite.
+
+**Required:** Run `--dry-run` before the live refresh. Every upcoming team must
+have enough completed matches for the configured rolling layers. A missing or
+empty league-season source blocks the live write. Feeder matches may supply
+promoted-club rolling evidence, but they must never enter another league's
+Dixon-Coles fit.
 
 ### 7.1 Fixtures
 
@@ -226,22 +246,45 @@ injury impact.
 
 **Implemented:** `scrapers/browser_news_scraper.py` supports browser-sourced
 injury data and a manual JSON fallback. A successful live refresh deduplicates
-rows and replaces the current feed rather than appending another copy.
+rows and replaces the current feed rather than appending another copy. It also
+stores `team_news_coverage` rows so a successfully checked team with zero
+reported injuries is distinguishable from a team whose feed was never checked.
 
-**Required:** Run a dry run first and fail closed on incomplete or empty source
-coverage. A team-news feed is considered fresh by the adjustment engine only
-when its newest row is no more than seven days old relative to the fixture.
+**Required:** Run a dry run first and fail closed on incomplete source
+coverage. Fresh team-specific coverage may be satisfied by either a current
+injury row or a current zero-row coverage record. A genuinely missing team or
+source remains missing evidence; an empty injury list alone is never enough.
 
 ### 7.4 Model fitting
 
 **Implemented:** `main.py` fits one SciPy/NumPy Dixon-Coles model per league
-using completed historical matches involving the upcoming teams. It then
-predicts each scheduled fixture and persists the adjusted output and layer
-audit.
+using only completed historical rows whose `league` exactly matches that
+production league. It predicts only future scheduled fixtures inside the
+configured `fixture_days_ahead` horizon and persists the adjusted output and
+layer audit. Feeder, cup, and UEFA rows may support context layers but cannot
+contaminate the league likelihood fit.
 
-**Required:** Production cards must be based on real historical data and a
-successful league fit. Demo fixtures or default, unfitted model parameters are
-compatibility fallbacks, not acceptable evidence for a staking-ready card.
+Production uses real completed history with a valid past kickoff, excluding
+demo/sample fixture IDs. It does not load sample history or create demo fixtures
+when sources are empty. A fixture-source failure gets at most two attempts,
+then the existing real scheduled fixtures are checked within the same scope.
+
+Each league fit first uses the existing fixture-team history scope. If there
+are fewer than five matches, optimization fails, or fixture teams are absent
+from the fitted history, recovery makes one further attempt using broader real
+history from that exact league and an optimizer limit of 300 instead of 100.
+The existing most-recent-200 fit limit remains. Optimizer failure or non-finite
+parameters cannot mark a model fitted. A partially covered successful fit can
+still predict its covered fixtures; other fixtures are excluded individually.
+
+New official selections require persisted `model_status='FITTED'`, a matching
+`model_league`, and at least five actual training matches. `FITTED` is emitted
+only when optimization succeeded and both fixture teams have fitted parameters.
+Old predictions migrate as `UNKNOWN`, requiring a fresh fit before new official
+use. Failed current-scope fixtures have their existing forecast marked
+`UNAVAILABLE` after a dry-run count; pending picks and settled history are
+preserved. Missing/default forecasts do not cancel eligible picks from other
+fixtures. Existing UEFA, context, price, bankroll, and review gates still apply.
 
 ### 7.5 Fourteen adjustment layers
 
@@ -277,18 +320,25 @@ Legacy or absent states are treated as `UNKNOWN` by the gate.
 ## 8. Odds and pricing requirements
 
 **Implemented:** `scripts/scrape_polymarket_full.py` discovers parent match
-events and additional supported markets, converts probabilities to decimal
-odds, normalizes teams, resolves to existing fixtures, rejects quarter
-handicaps, and supports a no-write dry run. Existing Polymarket rows for an
-imported selection can be overwritten to refresh the price.
+events and additional supported markets, converts executable top-of-book buy
+prices to decimal odds, normalizes teams, resolves to existing fixtures,
+rejects incomplete or excessively wide books, rejects logically inconsistent
+goal-market prices, rejects quarter lines in handicaps and totals, and supports a no-write dry run.
+Existing Polymarket rows for an imported selection can be overwritten to
+refresh the price.
 
 **Required:**
 
 - Dry-run before every live odds import.
-- Continue only when unresolved matches are understood, `bad_rows` is zero,
-  and no unintended fixture would be created.
+- Continue only when unresolved matches are understood, no unintended fixture
+  would be created, and no invalid market row survives conversion. A non-zero
+  `rejected_rows` count is allowed when every counted row was excluded before
+  import because its book was missing, excessively wide, or incoherent; review
+  and report the rejected scope rather than discarding the valid retained rows.
 - Do not use `--create-missing` without explicit user direction.
 - Official selections must use fresh odds tied to the exact fixture.
+- Official prices must use the executable ask, not a midpoint. Related goal
+  markets must pass logical-coherence checks before import and publication.
 - Edge is `model probability - (1 / decimal odds)`.
 - Prices and selections must be preserved exactly enough for correct market
   settlement.
@@ -429,6 +479,17 @@ evidence before executing publication; the CLI cannot itself verify that a
 human or model read the evidence. Previously started recommendations remain
 recorded even when refreshed inputs would reject them.
 
+The publication gate also rejects any selected goal-market price that conflicts
+with a stricter related event, such as BTTS Yes being priced as more likely than
+one participating team scoring Over 0.5.
+
+Model eligibility and supported goal lines are checked before candidate
+ranking, for both singles and the Parley pool. Preview includes
+`production_exclusions` with the affected selections and reasons; exclusions
+are not whole-card blockers. The final publication check and single/Parley save
+boundaries independently recheck these rules before writes. Unsupported lines
+and uncertified forecasts cannot be introduced by a manually constructed pick.
+
 ### 10.2 Probability and evidence corrections
 
 Both production BTTS paths sum the unconditional probability of both teams
@@ -445,7 +506,9 @@ missing team's feed is not evidence of a healthy squad.
 `match_results.csv` is the portable result input. A row must resolve to an
 existing scheduled or stale fixture. Settlement is refused until 105 minutes
 after parsed kickoff. Final scores, rather than a manually asserted overall
-result, should determine each market outcome.
+result, should determine each market outcome. When a result row supplies an
+explicit fixture ID, that ID must exist; the importer must not remap an unknown
+historical ID to a newer fixture merely because the teams are the same.
 
 The settlement engine must correctly handle win, loss, and push for `1X2`,
 draw-no-bet, `BTTS`, match totals, team totals, and supported Asian handicaps.
@@ -453,9 +516,18 @@ It updates the match, denormalized pick fields, and the `results` audit row in
 one database transaction. Duplicate home/away fixtures within three days of
 the resolved kickoff may be marked together to reconcile source IDs.
 
+If an official pick is later proven invalid because its quoted odds were not
+executable or failed the approved evidence gates, it may be administratively
+voided with an explicit reason. A void preserves the `picks` audit row, returns
+its stake with zero P&L, removes it from `results`, and therefore excludes it
+from performance, calibration, learning, and dashboard history.
+
 A Parley leg settles from the same market rules. One losing leg settles the
 whole slip immediately as an irreversible loss. Otherwise the slip waits until
 every leg is a win or push; pushed legs contribute odds of 1.0.
+While a Conservative or Balanced slip is pending, a rebuild must not append
+another slip with the same label. Existing pending slips remain immutable and
+continue to reserve their stake and match exposure.
 
 Settled history must display the match's played/kickoff date in Macau time, not
 the row's import or settlement timestamp.
@@ -475,6 +547,13 @@ times, odds, model probabilities, edges, stakes, quality, reasoning, risk
 notes, separate band and Parley performance, settled histories, and fixture
 odds coverage. The uncovered-fixture table uses 10 rows per page. Layout must
 remain usable on desktop and mobile.
+
+Every pending single must label its odds collection time and state that the
+price is not live. After six hours, the dashboard must display a prominent
+`STALE ODDS/EDGE` and `DO NOT BET AT THIS PRICE` warning without rewriting or
+hiding the recorded pick. When the exact recorded quote has been replaced by a
+new executable ask, the dashboard must show both the immutable recorded price
+and the current ask/time and warn against using the recorded price.
 
 The dashboard's WIN/LOSS/PUSH controls use browser `localStorage` for a visual
 preview only. They do not write authoritative settlements to SQLite. Official
@@ -497,15 +576,23 @@ refresh the affected squad/news/context inputs. A live, postponed, abandoned,
 or unresolved relevant match blocks the prediction and publication stages.
 
 When all relevant European matches are final and the user has requested picks,
-the production sequence is:
+the production sequence is below. Replace the four date placeholders with the
+recorded domestic and intervening-UEFA windows before execution;
+`WEEKLY_AGENT_HANDOFF.md` owns the detailed completion criteria and stop gates.
 
 ```powershell
+$UpcomingFrom = 'YYYY-MM-DD'
+$UpcomingTo = 'YYYY-MM-DD'
+$UefaFrom = 'YYYY-MM-DD'
+$UefaTo = 'YYYY-MM-DD'
 git status -sb
 python scripts\import_match_results.py match_results.csv
 python scripts\study_external_card.py friend_cards
-python scripts\fetch_weekly_fixtures.py --days 7
-python scripts\import_uefa_context.py --dry-run
-python scripts\import_uefa_context.py
+python scripts\update_historical.py --dry-run
+python scripts\update_historical.py
+python scripts\fetch_weekly_fixtures.py --from-date $UpcomingFrom --to-date $UpcomingTo
+python scripts\import_uefa_context.py --from-date $UefaFrom --to-date $UefaTo --upcoming-from $UpcomingFrom --upcoming-to $UpcomingTo --dry-run
+python scripts\import_uefa_context.py --from-date $UefaFrom --to-date $UefaTo --upcoming-from $UpcomingFrom --upcoming-to $UpcomingTo
 python scripts\fetch_squad_depth.py --dry-run
 python scripts\fetch_squad_depth.py
 python scrapers\browser_news_scraper.py --dry-run
@@ -562,17 +649,19 @@ configuration, test, and specification change.
 
 ## 14. Known gaps and limitations
 
-1. Stored odds have collection timestamps, but the selector has no maximum-age
-   filter. Freshness is currently enforced by workflow review.
+1. The selector can still rank a stored stale price while preparing a draft,
+   but publication rejects it after six hours and the dashboard marks an older
+   pending price as non-actionable. Candidate-level age filtering remains a
+   possible efficiency improvement.
 2. Premier Injuries still depends on browser connectivity; Betinf can use its
    public pages directly, and completeness still requires source review.
-3. `main.py` can fall back to sample data, demo fixtures, or an unfitted default
-   model. These paths are useful for development but must not authorize an
-   official staking card.
+3. Legacy forecasts lack persisted fit eligibility and cannot support new
+   official selections until recomputed. Existing pending/settled records are
+   preserved. The library's default predictions remain available for isolated
+   development, with `FALLBACK` status, and are rejected by production guards.
 4. Split half-win/half-loss payout accounting is not implemented. The
-   Polymarket importer explicitly rejects quarter Asian handicaps, but does not
-   apply the same explicit quarter-line check to totals; the final-card audit
-   must exclude any such market.
+   importer, candidate generator, and publication/save boundaries exclude
+   unsupported quarter lines in match totals, team totals, and Asian handicaps.
 5. Browser result buttons are non-authoritative local state.
 6. The current automated tests cover important evidence, roster, news,
    Polymarket discovery, and learning safeguards, but they are not a complete

@@ -387,6 +387,17 @@ class TeamNewsDB:
         columns = {row[1] for row in c.execute('PRAGMA table_info(team_news)')}
         if 'observed_at' not in columns:
             c.execute('ALTER TABLE team_news ADD COLUMN observed_at TEXT')
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS team_news_coverage (
+                id INTEGER PRIMARY KEY,
+                team TEXT NOT NULL,
+                league TEXT,
+                source TEXT NOT NULL,
+                observed_at TEXT NOT NULL,
+                fetched_at TEXT NOT NULL,
+                UNIQUE (team, source)
+            )
+        """)
         conn.commit()
         conn.close()
 
@@ -403,9 +414,15 @@ class TeamNewsDB:
         if deleted:
             print(f"[DB] Cleared {deleted} stale news items")
 
-    def save(self, items: List[Dict], replace_current: bool = False):
+    def save(
+        self,
+        items: List[Dict],
+        replace_current: bool = False,
+        coverage: Optional[List[Dict]] = None,
+    ):
         self._ensure_table()
-        if not items:
+        coverage = coverage or []
+        if not items and not coverage:
             return 0
         conn = sqlite3.connect(self.db_path)
         c = conn.cursor()
@@ -414,6 +431,7 @@ class TeamNewsDB:
             c.execute("BEGIN")
             if replace_current:
                 c.execute("DELETE FROM team_news")
+                c.execute("DELETE FROM team_news_coverage")
             for item in reconcile_news(items):
                 c.execute("""
                     INSERT INTO team_news (player, team, status, reason, source, confidence, return_date, observed_at, fetched_at)
@@ -430,6 +448,23 @@ class TeamNewsDB:
                     item.get("fetched_at"),
                 ))
                 inserted += 1
+            now = datetime.now(timezone.utc).isoformat()
+            for item in coverage:
+                c.execute("""
+                    INSERT INTO team_news_coverage
+                    (team, league, source, observed_at, fetched_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(team, source) DO UPDATE SET
+                        league = excluded.league,
+                        observed_at = excluded.observed_at,
+                        fetched_at = excluded.fetched_at
+                """, (
+                    normalize_team_name(item.get("team", "")),
+                    item.get("league", ""),
+                    item.get("source", "unknown"),
+                    item.get("observed_at") or item.get("fetched_at") or now,
+                    item.get("fetched_at") or now,
+                ))
             conn.commit()
         except Exception:
             conn.rollback()
@@ -437,7 +472,7 @@ class TeamNewsDB:
         finally:
             conn.close()
         action = "Replaced current feed with" if replace_current else "Saved"
-        print(f"[DB] {action} {inserted} news items")
+        print(f"[DB] {action} {inserted} news items and {len(coverage)} coverage rows")
         return inserted
 
     def summary(self) -> Dict[str, int]:
@@ -447,6 +482,35 @@ class TeamNewsDB:
         rows = c.fetchall()
         conn.close()
         return {team: count for team, count in rows}
+
+
+def _league_coverage_rows(
+    leagues: List[str],
+    source: str,
+    observed_at: Optional[str] = None,
+) -> List[Dict]:
+    """Record that a successfully loaded league source checked every current club."""
+    if not leagues:
+        return []
+    placeholders = ",".join("?" for _ in leagues)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        f"SELECT DISTINCT league, team FROM squad_depth WHERE league IN ({placeholders})",
+        tuple(leagues),
+    ).fetchall()
+    conn.close()
+    stamp = observed_at or datetime.now(timezone.utc).isoformat()
+    return [
+        {
+            "team": row["team"],
+            "league": row["league"],
+            "source": source,
+            "observed_at": stamp,
+            "fetched_at": stamp,
+        }
+        for row in rows
+    ]
 
 
 def run_browser_scraper(
@@ -469,6 +533,7 @@ def run_browser_scraper(
         sources = ["premier_injuries", "betinf", "manual"]
 
     all_items: List[Dict] = []
+    coverage: List[Dict] = []
 
     for source in sources:
         if source == "premier_injuries":
@@ -477,10 +542,12 @@ def run_browser_scraper(
             if not items:
                 raise RuntimeError("Premier Injuries refresh returned no rows")
             all_items.extend(items)
+            coverage.extend(_league_coverage_rows(["EPL"], scraper.SOURCE_NAME))
         elif source == "betinf":
             scraper = BetinfScraper()
             items = scraper.fetch()
             all_items.extend(items)
+            coverage.extend(_league_coverage_rows(scraper.leagues, scraper.SOURCE_NAME))
         elif source == "manual":
             src = ManualJsonSource(path=manual_path)
             items = src.fetch()
@@ -496,7 +563,11 @@ def run_browser_scraper(
     for item in all_items:
         item.setdefault('fetched_at', datetime.now(timezone.utc).isoformat())
     deduped = reconcile_news(all_items)
+    coverage = list({
+        (item["team"], item["source"]): item for item in coverage
+    }.values())
     print(f"[AGG] {len(all_items)} raw -> {len(deduped)} deduplicated")
+    print(f"[AGG] Verified zero-row coverage for {len(coverage)} team/source pairs")
 
     if dry_run:
         print("[DRY RUN] Would save the following items:")
@@ -504,13 +575,14 @@ def run_browser_scraper(
             print(f"  {item['team']}: {item.get('player','')} — {item['status']} ({item['source']})")
         if len(deduped) > 20:
             print(f"  ... and {len(deduped) - 20} more")
+        print(f"[DRY RUN] Would save {len(coverage)} team/source coverage rows")
         return deduped
 
     db = TeamNewsDB()
     if clear_stale:
-        db.save(deduped, replace_current=True)
+        db.save(deduped, replace_current=True, coverage=coverage)
     else:
-        db.save(deduped)
+        db.save(deduped, coverage=coverage)
     summary = db.summary()
     if summary:
         print("[DB] Teams with news:")

@@ -1279,6 +1279,20 @@ class AdjustmentLayerEngine:
         if not c.fetchone():
             conn.close()
             return False
+        c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='team_news_coverage'")
+        if c.fetchone() and team:
+            c.execute(
+                "SELECT observed_at, fetched_at FROM team_news_coverage WHERE team = ?",
+                (team,),
+            )
+            coverage_rows = [dict(row) for row in c.fetchall()]
+            if target is not None and any(
+                0 <= (target - news_time(row)).total_seconds() / 86400 <= max_age_days
+                for row in coverage_rows
+            ):
+                conn.close()
+                self._cache[key] = True
+                return True
         c.execute("SELECT * FROM team_news" + (" WHERE team = ?" if team else ""), (team,) if team else ())
         rows = reconcile_news([dict(row) for row in c.fetchall()])
         conn.close()

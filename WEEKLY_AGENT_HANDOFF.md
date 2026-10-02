@@ -14,8 +14,9 @@ The Codex model preference and stable harness identity are also defined there.
 Run the complete RolloStake weekly workflow in
 C:\Users\aungm\Desktop\rollostake.
 
-Read AGENTS.md and WEEKLY_AGENT_HANDOFF.md completely before acting. If the
-RolloStake `stake` skill is available, use it. Do the work rather than only
+Use the automatically loaded AGENTS.md, run its harness context command first,
+then read docs/AGENT_START_HERE.md and WEEKLY_AGENT_HANDOFF.md completely. If
+the RolloStake `stake` skill is available, use it. Do the work rather than only
 describing a plan.
 
 Settle only verified completed matches, learn separately from Low Risk, High
@@ -33,9 +34,9 @@ remove filler. Preserve the current stricter Low Risk rules: no SKIP picks,
 minimum 55% model probability, minimum 10% edge, maximum ten picks, complete
 required context evidence, and a veto when multiple football-context signals
 contradict a goal-market pick. Keep the learned team-total Under 1.5 trap
-separate from match-total Under 1.5. Never use unsupported quarter Asian
-handicaps. Do not generate a risk-band pick if its live bank is below the flat
-stake.
+separate from match-total Under 1.5. Never use unsupported quarter lines in
+Asian handicaps, match totals, or team totals. Do not generate a risk-band pick
+if its live bank is below the flat stake.
 
 Rollo's EPL knowledge is useful evidence. When he identifies attacking quality,
 lineup strength, tactical changes, or something he watched, compare it with the
@@ -83,11 +84,29 @@ domestic fixture pool; it does not require reviewing unrelated UEFA matches.
 
 Run from `C:\Users\aungm\Desktop\rollostake`.
 
+Before step 1, read `docs/AGENT_START_HERE.md` and record the four date bounds
+that every scoped command will reuse:
+
+```powershell
+$UpcomingFrom = 'YYYY-MM-DD'
+$UpcomingTo = 'YYYY-MM-DD'
+$UefaFrom = 'YYYY-MM-DD'
+$UefaTo = 'YYYY-MM-DD'
+```
+
+The upcoming dates bound the domestic slate. The UEFA dates cover the complete
+intervening Champions League, Europa League, and Conference League round,
+including scheduled matches before the affected domestic kickoffs. Do not
+shrink the UEFA window to make an unresolved-match blocker disappear.
+
 1. Inspect the worktree and preserve existing changes.
 
    ```powershell
    git status -sb
    ```
+
+   Completion evidence: current branch, upstream, dirty paths, and latest
+   harness handoff are known. Do not overwrite or revert existing changes.
 
 2. Import verified results only. Future and still-live matches must remain
    pending. After settlement, calculate separate Low Risk, High Risk, and
@@ -101,6 +120,11 @@ Run from `C:\Users\aungm\Desktop\rollostake`.
    python scripts\import_match_results.py match_results.csv
    ```
 
+   Before the command, verify each newly added score against a current external
+   source and match its teams, competition, kickoff, and fixture ID. After the
+   command, reconcile imported, skipped, and future-skipped counts with the
+   expected eligible rows. Zero imports is valid when nothing is eligible.
+
 3. Study the saved friend cards as aggregate structure evidence, never as picks
    to copy.
 
@@ -108,27 +132,49 @@ Run from `C:\Users\aungm\Desktop\rollostake`.
    python scripts\study_external_card.py friend_cards
    ```
 
-4. Fetch the coming seven-day fixtures for all five leagues.
+4. Refresh completed domestic history before fitting. The dry run and live run
+   must cover the configured historical seasons, the current season, all five
+   production leagues, and their feeder divisions. The live write is allowed
+   only after every source scope returns valid completed rows.
 
    ```powershell
-   python scripts\fetch_weekly_fixtures.py --days 7
+   python scripts\update_historical.py --dry-run
+   python scripts\update_historical.py
    ```
 
-5. Apply the European observation gate. For every coming-fixture team that
+   Confirm every upcoming team has sufficient completed-match depth for the
+   rolling evidence layers. Promoted-club feeder history is valid rolling
+   evidence, but model fitting must still filter the likelihood data by exact
+   production league.
+
+5. Fetch the coming seven-day fixtures for all five leagues.
+
+   ```powershell
+   python scripts\fetch_weekly_fixtures.py --from-date $UpcomingFrom --to-date $UpcomingTo
+   ```
+
+   The collector uses one ESPN request per day because the mirror may reject a
+   multi-day scoreboard range. Confirm that every saved fixture is unique,
+   scheduled, in-window, and assigned to one of the five configured leagues.
+   Review the stale count before continuing.
+
+6. Apply the European observation gate. For every coming-fixture team that
    played in the relevant midweek UEFA round, confirm the match is final and
    review its result and player/team effects listed above. Do not continue if
    any relevant match is unresolved.
 
    ```powershell
-   python scripts\import_uefa_context.py --dry-run
-   python scripts\import_uefa_context.py
+   python scripts\import_uefa_context.py --from-date $UefaFrom --to-date $UefaTo --upcoming-from $UpcomingFrom --upcoming-to $UpcomingTo --dry-run
+   python scripts\import_uefa_context.py --from-date $UefaFrom --to-date $UefaTo --upcoming-from $UpcomingFrom --upcoming-to $UpcomingTo
    ```
 
-   The live step stores only completed relevant UEFA matches, writes the
+   Run the live command only when the dry run reports zero unresolved relevant
+   matches. Record every completed relevant match and its affected domestic
+   team. The live step stores only completed relevant UEFA matches, writes the
    current weekly observation artifact, and refreshes European-schedule and
    rotation review evidence for the coming domestic teams.
 
-6. Refresh post-transfer-window squads and positional depth. The dry run must
+7. Refresh post-transfer-window squads and positional depth. The dry run must
    validate all clubs before the live snapshot is replaced.
 
    ```powershell
@@ -136,7 +182,10 @@ Run from `C:\Users\aungm\Desktop\rollostake`.
    python scripts\fetch_squad_depth.py
    ```
 
-7. Refresh team news fail-closed. Never append a second copy of the same injury
+   The dry run must validate all configured clubs and minimum roster sizes.
+   Any missing or undersized roster blocks the live replacement.
+
+8. Refresh team news fail-closed. Never append a second copy of the same injury
    feed.
 
    ```powershell
@@ -144,15 +193,33 @@ Run from `C:\Users\aungm\Desktop\rollostake`.
    python scrapers\browser_news_scraper.py
    ```
 
-8. Fit the model and save the 14-layer context audit.
+   Review source coverage, team coverage, duplicate counts, confidence, and
+   fallback use. A successful zero-injury check must persist a
+   `team_news_coverage` row; otherwise zero injury rows remain a coverage gap.
+
+9. Fit the model and save the 14-layer context audit.
 
    ```powershell
    python main.py --skip-scrape --no-fatigue --predictions-only
    ```
 
-9. Fetch Polymarket odds safely. Continue to the live import only when the dry
-   run has acceptable unresolved coverage, zero bad rows, and zero fake fixture
-   creation.
+   Confirm each league was fitted only from completed rows with that exact
+   league, prediction generation is limited to the configured future horizon,
+   each eligible fixture has a `FITTED` forecast with the matching model league
+   and at least five real training matches, timestamps are current, and all 14
+   adjustment layers were saved. Review reported exclusions: fitting retries
+   once with broader exact-league history before skipping affected fixtures;
+   valid fixtures in other leagues can continue. Existing UEFA/context gates
+   still apply. `--no-fatigue` avoids
+   the legacy separate fatigue pass; the approved adjustment stack still owns
+   European, cup, rest, and rotation evidence.
+
+10. Fetch Polymarket odds safely. Continue to the live import only when the dry
+   run has acceptable unresolved coverage, zero fake fixture creation, and no
+   invalid market row survives the converter. The reported `rejected_rows`
+   count may be non-zero: it records missing, excessively wide, or incoherent
+   books that were excluded before import. Review and report those rejections;
+   do not treat their safe exclusion as contamination of the retained rows.
 
    ```powershell
    python scripts\scrape_polymarket_full.py --days 7 --dry-run
@@ -160,8 +227,12 @@ Run from `C:\Users\aungm\Desktop\rollostake`.
    ```
 
    Never use `--create-missing` unless Rollo explicitly requests it.
+   The dry run must show no fake fixture creation and no accepted missing,
+   excessively wide, or logically incoherent books. Stop if a rejected market
+   remains in the import set or its rejection cannot be explained. Official
+   odds use the executable ask, never an `outcomePrices` midpoint.
 
-10. Create a draft and inspect its singles, new Parley slips, blockers, and
+11. Create a draft and inspect its singles, new Parley slips, blockers, and
    overlap exclusions before publishing. Preview does not write the database
    or dashboard. If the draft contains filler, weak probabilities,
    `SKIP` quality, missing evidence, repeated loss traps, or football-context
@@ -186,29 +257,46 @@ Run from `C:\Users\aungm\Desktop\rollostake`.
    settlement. A refresh only adds picks on unused matches, up to the band's
    total card ceiling. Existing Parley slips remain intact. New singles avoid
    pending single and Parley matches, and new slips avoid all pending exposure,
-   proposed singles, and each other. Do not present
+   proposed singles, and each other. A pending Conservative or Balanced slip
+   blocks another slip with the same label. Do not present
    retained older pending records as freshly reviewed recommendations.
+   Immediately before publication, refresh the executable price of every
+   proposed selection and compare it with the preview. Material movement,
+   stale or absent books, or a newly wide spread requires new odds, a new
+   preview, and another review.
 
-11. Review model evidence for the final pending picks.
+12. Review model evidence for the final pending picks.
 
     ```powershell
     python scripts\adjustment_layer_report.py
     python scripts\news_impact_report.py
     ```
 
-12. Validate before delivery.
+13. Validate before delivery.
 
     ```powershell
     $env:PYTHONDONTWRITEBYTECODE='1'
     python -m unittest discover -s tests -p 'test_*.py'
-    python -m py_compile analysis\adjustment_layers.py analysis\edge_calculator.py dashboard\generator.py scripts\adjustment_layer_report.py scripts\fetch_squad_depth.py scripts\rebuild_card.py scripts\import_match_results.py scripts\study_external_card.py scripts\scrape_polymarket_full.py scripts\import_historical_odds.py utils\match_resolver.py scrapers\browser_news_scraper.py
+    python -m py_compile main.py models\core.py analysis\adjustment_layers.py analysis\edge_calculator.py dashboard\generator.py scrapers\browser_news_scraper.py scrapers\football_data.py scripts\adjustment_layer_report.py scripts\fetch_weekly_fixtures.py scripts\fetch_squad_depth.py scripts\import_uefa_context.py scripts\rebuild_card.py scripts\import_match_results.py scripts\study_external_card.py scripts\scrape_polymarket_full.py scripts\import_historical_odds.py scripts\update_historical.py utils\match_resolver.py utils\odds_quality.py utils\team_normalizer.py
     git diff --check
     ```
 
-    Also run SQLite `PRAGMA quick_check` against `data\rollo_stake.db`, then open
-    `dashboard\index.html` through temporary localhost and verify desktop and
-    mobile rendering. The dashboard's uncovered-fixture table uses 10 rows per
-    page with visible page controls when uncovered fixtures exist.
+    Also run SQLite `PRAGMA quick_check` against `data\rollo_stake.db`. Serve
+    `dashboard\index.html` with
+    `python -m http.server 8000 --directory dashboard`, verify desktop and
+    mobile rendering, and stop the temporary server. The dashboard's
+    uncovered-fixture table uses 10 rows per page with visible page controls
+    when uncovered fixtures exist.
+
+14. Record the handoff as the final repository action.
+
+    ```powershell
+    python -m rollo_harness.cli handoff --agent codex-sol --summary "<verified outcome>" --next "<next action>"
+    ```
+
+    Use `--status blocked` when an external gate prevents continuation. State
+    which stages completed, which stages did not run, validation evidence, and
+    whether anything was committed or pushed.
 
 ## Final Card Audit
 
@@ -220,7 +308,8 @@ do not delete them to make the new-card audit pass.
 - The match exists in the fetched fixture slate.
 - Polymarket odds are fresh and resolved to that exact existing match.
 - Market is one of `1X2`, `OU`, `BTTS`, `TT`, or supported `AH`.
-- No quarter Asian handicap is used.
+- The forecast has successful exact-league fit provenance and both teams have fitted parameters.
+- No quarter line in AH, OU, or TT is used.
 - Only one official pick is selected per match.
 - The risk band can afford its flat stake.
 - Low Risk has model probability at least 55%, edge at least 10%, and quality
@@ -252,7 +341,7 @@ cycle must show:
 Process improvement may be reported immediately. Performance improvement is
 only proven after the matches settle.
 
-## Current Reference Snapshot
+## Historical Reference Snapshot
 
 This is a dated reference from the run completed on September 3, 2026. It must
 be refreshed rather than reused as current truth.

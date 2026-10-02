@@ -84,12 +84,14 @@ def _closest_kickoff_match(rows: list[tuple[str, str]], kickoff: str) -> str:
     return best_match_id
 
 
-def resolve_match_id(row: dict, statuses=None) -> str:
+def resolve_match_id(row: dict, statuses=None, allow_unknown_id_fallback: bool = True) -> str:
     """Resolve CSV row to the local SQLite match_id.
 
     Laptop fixtures may use football-data ids while server imports may create
     manual_* ids from the same home/away/kickoff. Prefer an existing match_id,
-    but fall back to teams plus kickoff or teams only when needed.
+    but fall back to teams plus kickoff or teams only when needed. Callers that
+    import final results can disable fallback for an unknown explicit id so an
+    old provider row cannot be applied to a newer fixture with the same teams.
     """
     match_id = (row.get("match_id") or "").strip()
     home_team = normalize_team_name((row.get("home_team") or "").strip())
@@ -108,6 +110,9 @@ def resolve_match_id(row: dict, statuses=None) -> str:
             # An explicit known id belongs to that historical fixture.  If its
             # status is outside the caller's scope, skip it instead of silently
             # remapping the row to a newer fixture with the same teams.
+            return ""
+        if not allow_unknown_id_fallback:
+            conn.close()
             return ""
 
     clauses = ["home_team = ?", "away_team = ?"]

@@ -6,12 +6,13 @@ Runs the full pipeline: load history â†’ fit model â†’ scrape odds â�
 
 import sys
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from models.core import init_db
-from models.dixon_coles import DixonColesModel, MatchResult, save_prediction
+from models.dixon_coles import DixonColesModel, MatchResult, save_prediction, invalidate_predictions
 from scrapers.historical_loader import HistoricalDataLoader, get_historical_matches
 from scrapers.stake_scraper import fetch_all_leagues
 from analysis.adjustment_layers import AdjustmentLayerEngine, save_prediction_layers
@@ -22,6 +23,8 @@ from tests.backtest import Backtester
 from config.paths import DB_PATH
 from config.settings import load_settings
 from utils.match_history import reconcile_history
+from utils.match_resolver import parse_kickoff_utc
+from utils.prediction_safety import MIN_TRAINING_MATCHES, prediction_issue
 
 
 def _decision_from_probs(win_condition: bool, loss_condition: bool) -> str:
@@ -91,6 +94,67 @@ def _settle_selection(selection, market, home_team, away_team, home_goals, away_
 
     return None
 
+
+def _league_training_matches(historical, league_teams, league):
+    """Build one league's fit set without feeder, cup, or UEFA contamination."""
+    matches = []
+    for item in historical:
+        if (
+            item.get('league') == league
+            and item.get('home_team') in league_teams
+            and item.get('away_team') in league_teams
+            and item.get('home_goals') is not None
+            and item.get('away_goals') is not None
+        ):
+            matches.append(MatchResult(
+                home_team=item['home_team'],
+                away_team=item['away_team'],
+                home_goals=item['home_goals'],
+                away_goals=item['away_goals'],
+                date=item.get('date', '2025-01-01'),
+                league=league,
+            ))
+    return matches
+
+
+def _prediction_window(upcoming, days_ahead, now_utc=None):
+    """Keep only future fixtures inside the configured production horizon."""
+    now_utc = now_utc or datetime.now(timezone.utc)
+    cutoff = now_utc + timedelta(days=max(1, int(days_ahead)))
+    scoped = []
+    for match in upcoming:
+        kickoff = parse_kickoff_utc(match.get('kickoff'))
+        if kickoff is not None and now_utc < kickoff <= cutoff:
+            scoped.append(match)
+    return scoped
+
+
+def _fit_league_model(historical, fixtures, league):
+    """Retry once using broader real history from the same league."""
+    fixture_teams = {team for match in fixtures for team in (match['home_team'], match['away_team'])}
+    league_teams = {team for item in historical if item.get('league') == league
+                    for team in (item.get('home_team'), item.get('away_team'))}
+    last_fitted = None
+    for attempt, teams in enumerate((fixture_teams, league_teams), 1):
+        matches = _league_training_matches(historical, teams, league)
+        if len(matches) < MIN_TRAINING_MATCHES:
+            print(f"  {league}: attempt {attempt} has only {len(matches)} real league matches")
+            continue
+        model = DixonColesModel()
+        try:
+            model.fit(matches, maxiter=100 if attempt == 1 else 300)
+            last_fitted = model
+            covered = set(model.params.get('team_index', {}))
+            if fixture_teams <= covered:
+                print(f"  {league}: fitted on {model.training_matches} real league matches (attempt {attempt})")
+                return model
+            print(f"  {league}: attempt {attempt} lacks training coverage for {', '.join(sorted(fixture_teams - covered))}")
+        except (ValueError, RuntimeError, ArithmeticError) as exc:
+            print(f"  {league}: fit attempt {attempt} failed ({exc})")
+    # A valid fit may still cover some fixtures. Their predictions remain usable.
+    return last_fitted
+
+
 def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_only=True):
     """
     Run the full betting model pipeline.
@@ -129,17 +193,16 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
     db.close()
     
     historical = []
+    now_utc = datetime.now(timezone.utc)
     for row in rows:
+        played = parse_kickoff_utc(row['kickoff'])
+        if played is None or played >= now_utc or str(row['match_id']).lower().startswith(('demo', 'sample')):
+            continue
         historical.append({
             'home_team': row['home_team'], 'away_team': row['away_team'],
             'home_goals': row['home_goals'], 'away_goals': row['away_goals'],
             'date': row['kickoff'], 'league': row['league']
         })
-    
-    if len(historical) < 50:
-        print(f"Only {len(historical)} matches in DB, loading sample data...")
-        loader = HistoricalDataLoader()
-        historical = loader.load_sample_data()
     
     print(f"Total historical matches: {len(historical)}")
     
@@ -150,6 +213,10 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
         upcoming = get_upcoming_matches()
         if configured_leagues:
             upcoming = [m for m in upcoming if m['league'] in configured_leagues]
+        upcoming = _prediction_window(
+            upcoming,
+            settings.get('fixture_days_ahead', 7),
+        )
         if not upcoming:
             print("No manual fixtures found. Add fixtures with:")
             print("  python3 scrapers/manual_fixtures.py --interactive")
@@ -163,16 +230,24 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
             season=settings.get('fixture_season'),
             use_rapidapi=bool(settings.get('api_football_use_rapidapi', False)),
         )
-        upcoming = fetcher.get_all_upcoming(configured_leagues)
-    
+        upcoming = []
+        for attempt in (1, 2):
+            try:
+                upcoming = fetcher.get_all_upcoming(configured_leagues)
+                if upcoming:
+                    break
+            except Exception as exc:
+                print(f"Fixture source attempt {attempt} failed ({exc})")
+        if not upcoming:
+            print("Checking existing real scheduled fixtures after source recovery attempts")
+            upcoming = get_upcoming_matches()
+        if configured_leagues:
+            upcoming = [m for m in upcoming if m['league'] in configured_leagues]
+        upcoming = _prediction_window(upcoming, settings.get('fixture_days_ahead', 7))
+
     if not upcoming:
-        print("No upcoming matches found - using demo data")
-        upcoming = [
-            {'match_id': 'demo1', 'home_team': 'Man City', 'away_team': 'Liverpool', 
-             'league': 'EPL', 'kickoff': '2026-04-26 15:00'},
-            {'match_id': 'demo2', 'home_team': 'Arsenal', 'away_team': 'Chelsea',
-             'league': 'EPL', 'kickoff': '2026-04-26 17:30'},
-        ]
+        print("No real upcoming fixtures in scope; existing picks are preserved")
+        return []
     
     print(f"Upcoming matches: {len(upcoming)}")
     
@@ -187,46 +262,14 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
             upcoming_by_league[league] = []
         upcoming_by_league[league].append(match)
     
-    # Fit one model per league
+    # Fit one model per league, with bounded recovery before excluding fixtures.
     league_models = {}
     for league, league_fixtures in upcoming_by_league.items():
-        # Get teams in this league's fixtures
-        league_teams = set()
-        for match in league_fixtures:
-            league_teams.add(match['home_team'])
-            league_teams.add(match['away_team'])
-        
-        # Filter historical matches to this league's teams
-        league_matches = []
-        for m in historical:
-            if (m.get('home_team') in league_teams and 
-                m.get('away_team') in league_teams and
-                m.get('home_goals') is not None and 
-                m.get('away_goals') is not None):
-                league_matches.append(MatchResult(
-                    home_team=m['home_team'],
-                    away_team=m['away_team'],
-                    home_goals=m['home_goals'],
-                    away_goals=m['away_goals'],
-                    date=m.get('date', '2025-01-01'),
-                    league=league
-                ))
-        
-        if len(league_matches) >= 5:
-            model = DixonColesModel()
-            try:
-                model.fit(league_matches)
-                league_models[league] = model
-                print(f"  {league}: Model fitted with {len(league_matches)} matches ({len(league_teams)} teams)")
-            except Exception as e:
-                print(f"  {league}: Model fit failed ({e}), using defaults")
-                league_models[league] = DixonColesModel()  # Use defaults
+        model = _fit_league_model(historical, league_fixtures, league)
+        if model is not None:
+            league_models[league] = model
         else:
-            print(f"  {league}: Only {len(league_matches)} matches, using defaults")
-            league_models[league] = DixonColesModel()
-    
-    # Use the first model as default
-    default_model = list(league_models.values())[0] if league_models else DixonColesModel()
+            print(f"  {league}: recovery exhausted; skipping this league, continuing the others")
     
     # Step 4: Scrape odds
     if not skip_scrape:
@@ -236,7 +279,7 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
             print(f"Scraped {len(odds)} odds entries")
         except Exception as e:
             print(f"Scraping failed: {e}")
-            print("Using existing/demo data")
+            print("Using existing prices, subject to the publication freshness checks")
     else:
         print("\n[4/8] Skipping scrape (using existing data)")
     
@@ -245,16 +288,29 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
     print("\n[5/8] Generating predictions...")
     layer_engine = AdjustmentLayerEngine(settings)
     layer_active_count = 0
+    generated_count = 0
+    excluded = []
     for match in upcoming:
         league = match.get('league', 'EPL')
-        model = league_models.get(league, default_model)
+        model = league_models.get(league)
+        if model is None:
+            excluded.append(match['match_id'])
+            continue
         preds = model.predict(match['home_team'], match['away_team'])
+        issue = prediction_issue(preds, match['match_id'], league)
+        if issue:
+            print(f"SKIPPED {match['match_id']}: {issue}")
+            excluded.append(match['match_id'])
+            continue
         preds = layer_engine.apply(match, preds)
         save_prediction(match['match_id'], preds)
         save_prediction_layers(match['match_id'], preds.get('layers', []))
         layer_active_count += sum(1 for layer in preds.get('layers', []) if layer.active)
+        generated_count += 1
 
-    print(f"Generated predictions for {len(upcoming)} matches")
+    invalidate_predictions(excluded)
+
+    print(f"Generated predictions for {generated_count} matches; excluded {len(excluded)} unsupported fixtures")
     print(f"  14-layer adjustments recorded: {layer_active_count} active layer hits")
 
     if predictions_only:

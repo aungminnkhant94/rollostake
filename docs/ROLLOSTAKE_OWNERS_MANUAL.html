@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="RolloStake Owner's Manual — what the machine does, your weekly hour, the layer audit, and the fix-later list. Written for Rollo, not for agents.">
+<title>RolloStake Owner's Manual</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f4f7f5; --panel: #ffffff; --panel-soft: #edf4f0;
+    --ink: #14231c; --muted: #607068; --line: #d5e1da;
+    --brand: #096b45; --brand-2: #0f8a5b; --brand-soft: #dff3e9;
+    --blue: #225ea8; --blue-soft: #e8f1fb;
+    --amber: #946200; --amber-soft: #fff3d1;
+    --red: #a73333; --red-soft: #fdeaea;
+    --shadow: 0 14px 35px rgba(22,52,38,.10);
+    --sidebar: 292px; --radius: 18px;
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0d1511; --panel: #142019; --panel-soft: #1a2b22;
+    --ink: #ecf6f0; --muted: #a8b8af; --line: #2b4035;
+    --brand: #5bd49c; --brand-2: #7ae1ae; --brand-soft: #153d2c;
+    --blue: #89b9f3; --blue-soft: #172f4b;
+    --amber: #ffd171; --amber-soft: #423318;
+    --red: #ff9c9c; --red-soft: #462323;
+    --shadow: 0 18px 45px rgba(0,0,0,.28);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    line-height: 1.62; }
+  a { color: var(--brand); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  code { font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace; font-size: .92em;
+    background: var(--panel-soft); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
+
+  .sidebar { position: fixed; inset: 0 auto 0 0; width: var(--sidebar); padding: 22px 18px;
+    background: color-mix(in srgb, var(--panel) 94%, transparent); border-right: 1px solid var(--line);
+    overflow-y: auto; z-index: 20; backdrop-filter: blur(18px); }
+  .brand { display: flex; gap: 12px; align-items: center; padding: 6px 8px 16px; border-bottom: 1px solid var(--line); }
+  .brand-mark { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px;
+    background: var(--brand); color: #fff; font-weight: 800; font-size: 15px; letter-spacing: .5px; }
+  .brand b { display: block; font-size: 15px; line-height: 1.25; }
+  .brand span { font-size: 12px; color: var(--muted); }
+  .nav { padding: 14px 6px; display: grid; gap: 2px; }
+  .nav a { display: block; padding: 8px 10px; border-radius: 10px; color: var(--ink);
+    text-decoration: none; font-size: 13.5px; font-weight: 600; }
+  .nav a:hover { background: var(--panel-soft); }
+  .nav a.sub { padding-left: 22px; font-weight: 500; color: var(--muted); font-size: 12.5px; }
+  .theme-row { padding: 10px 8px; border-top: 1px solid var(--line); }
+  .theme-btn { width: 100%; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--panel-soft); color: var(--ink); cursor: pointer; font-size: 13px; font-weight: 600; }
+  .side-note { font-size: 11.5px; color: var(--muted); padding: 10px 8px; }
+
+  main { margin-left: var(--sidebar); padding: 40px 48px 90px; max-width: 1060px; }
+  section { margin-bottom: 64px; scroll-margin-top: 24px; }
+  h1 { font-size: 34px; line-height: 1.15; margin: 0 0 6px; letter-spacing: -.5px; }
+  h2 { font-size: 25px; margin: 0 0 4px; letter-spacing: -.3px; }
+  h3 { font-size: 17px; margin: 26px 0 8px; }
+  .lede { color: var(--muted); font-size: 15.5px; margin: 0 0 26px; }
+  .rule { height: 3px; width: 64px; background: var(--brand); border: 0; border-radius: 2px; margin: 14px 0 22px; }
+  p { margin: 10px 0; }
+  ul, ol { padding-left: 22px; margin: 10px 0; }
+  li { margin: 5px 0; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: var(--shadow); padding: 22px 26px; margin: 18px 0; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  @media (max-width: 900px){ .grid2,.grid3,.grid4{ grid-template-columns: 1fr; } }
+
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .stat .k { font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); }
+  .stat .v { font-size: 24px; font-weight: 800; letter-spacing: -.5px; }
+  .stat .s { font-size: 12.5px; color: var(--muted); }
+  .pos { color: var(--brand); } .neg { color: var(--red); } .warn { color: var(--amber); }
+
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; margin: 12px 0; }
+  th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: .7px;
+    color: var(--muted); border-bottom: 2px solid var(--line); padding: 8px 10px; }
+  td { border-bottom: 1px solid var(--line); padding: 8px 10px; vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+  .chip { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 11.5px;
+    font-weight: 700; letter-spacing: .4px; }
+  .chip.good { background: var(--brand-soft); color: var(--brand); }
+  .chip.bad { background: var(--red-soft); color: var(--red); }
+  .chip.warn { background: var(--amber-soft); color: var(--amber); }
+  .chip.info { background: var(--blue-soft); color: var(--blue); }
+
+  .phase { border-left: 4px solid var(--brand); background: var(--panel); border-radius: 12px;
+    border-top: 1px solid var(--line); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
+    padding: 14px 18px; margin: 12px 0; }
+  .phase h4 { margin: 0 0 4px; font-size: 15px; }
+  .phase .who { font-size: 12px; font-weight: 700; color: var(--brand); text-transform: uppercase; letter-spacing: .6px; }
+  .steps { display: grid; gap: 6px; margin-top: 8px; }
+  .step { display: flex; gap: 10px; align-items: baseline; font-size: 13.5px; }
+  .step i { font-style: normal; font-weight: 800; color: var(--brand); min-width: 20px; font-size: 12px; }
+
+  .callout { border-radius: 14px; padding: 16px 20px; margin: 16px 0; border: 1px solid var(--line); }
+  .callout.green { background: var(--brand-soft); border-color: color-mix(in srgb, var(--brand) 35%, transparent); }
+  .callout.amber { background: var(--amber-soft); }
+  .callout.red { background: var(--red-soft); }
+  .callout.blue { background: var(--blue-soft); }
+  .callout b.title { display: block; margin-bottom: 4px; font-size: 14px; }
+
+  .layer-chip { display: inline-block; background: var(--panel-soft); border: 1px solid var(--line);
+    border-radius: 999px; padding: 3px 12px; font-size: 12.5px; font-weight: 600; margin: 3px 3px 3px 0; }
+
+  .tiers { display: grid; grid-template-columns: repeat(3,1fr); gap: 12px; margin: 14px 0; }
+  @media (max-width: 900px){ .tiers{ grid-template-columns: 1fr; } }
+  .tier { border-radius: 14px; padding: 14px 16px; border: 1px solid var(--line); }
+  .tier h5 { margin: 0 0 6px; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+  .tier p { margin: 0; font-size: 13px; }
+
+  .runstep { display: flex; gap: 18px; margin: 18px 0; }
+  .runstep .n { flex: 0 0 44px; height: 44px; border-radius: 50%; background: var(--brand); color: #fff;
+    display: grid; place-items: center; font-weight: 800; font-size: 18px; }
+  .runstep .b { flex: 1; }
+  .runstep h4 { margin: 6px 0 4px; font-size: 16.5px; }
+  .time { font-size: 11.5px; font-weight: 700; letter-spacing: .6px; color: var(--muted); text-transform: uppercase; }
+
+  footer { border-top: 1px solid var(--line); margin-top: 30px; padding-top: 18px; font-size: 12.5px; color: var(--muted); }
+  @media (max-width: 900px){
+    .sidebar { position: static; width: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+    main { margin-left: 0; padding: 26px 20px 70px; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">RS</div>
+      <div><b>RolloStake</b><span>Owner's Manual</span></div>
+    </div>
+    <nav class="nav">
+      <a href="#machine">1 · The machine in one page</a>
+      <a href="#why">2 · Why it picks what it picks</a>
+      <a href="#money">3 · The money truth</a>
+      <a href="#hour">4 · Your weekly hour</a>
+      <a href="#audit">5 · Layer audit</a>
+      <a class="sub" href="#audit-method">How the layers were judged</a>
+      <a class="sub" href="#audit-real">Real-money evidence</a>
+      <a class="sub" href="#audit-replay">Season-replay evidence</a>
+      <a href="#fixlater">6 · Fix-later list</a>
+    </nav>
+    <div class="theme-row">
+      <button class="theme-btn" id="themeBtn">🌙 Switch to dark</button>
+    </div>
+    <div class="side-note">Built 2026-09-19 · read-only session · the machine itself was not touched.</div>
+  </aside>
+
+  <main>
+    <h1>RolloStake Owner's Manual</h1>
+    <p class="lede">What this machine actually does, which parts make the money, what you do each week, and what is worth fixing later. Written for you — every other doc in this repo is written for agents.</p>
+    <hr class="rule">
+
+    <!-- ============ 1. THE MACHINE ============ -->
+    <section id="machine">
+      <h2>1 · The machine in one page</h2>
+      <p>RolloStake predicts football matches with a statistical model (Dixon-Coles), compares its own probabilities against Polymarket prices, and bets only where it sees a gap in its favor. Agents (Codex / Kimi) run everything. The machine is big — 69 Python files, ~20,000 lines, 19 scripts, 13 database tables — but your part of it is three moments.</p>
+
+      <div class="callout green">
+        <b class="title">Your three moments</b>
+        ① Say <b>go</b> (one message starts the weekly run) · ② <b>Read the report</b> (the agent hands you a summary) · ③ <b>Place the bets</b> on Polymarket about an hour before kickoff. Everything between ① and ② is agent work.
+      </div>
+
+      <h3>The weekly cycle, in three phases</h3>
+
+      <div class="phase">
+        <span class="who">Phase 1 · Study the past — agent work</span>
+        <h4>Settle last week &amp; learn</h4>
+        <div class="steps">
+          <div class="step"><i>1</i><span>Verified final scores go in; finished picks settle automatically. Matches still in progress or in the future are never touched.</span></div>
+          <div class="step"><i>2</i><span>The record is studied separately for Low Risk, High Risk, and Parley — win rate, P&amp;L, and which pick "shapes" keep losing.</span></div>
+          <div class="step"><i>3</i><span>Friend prediction cards are studied for market-structure hints only. Their exact picks are never copied.</span></div>
+        </div>
+      </div>
+
+      <div class="phase">
+        <span class="who">Phase 2 · Watch Europe — agent work, with a hard stop</span>
+        <h4>Midweek UEFA check</h4>
+        <div class="steps">
+          <div class="step"><i>4</i><span>Any team on your coming slate that played Champions / Europa / Conference League midweek gets reviewed: score, lineups, minutes, injuries, rotation, extra time, travel, rest.</span></div>
+          <div class="step"><i>5</i><span>If any relevant match is still live, postponed, or unresolved → the whole run <b>stops</b> before any pick is made. That stop is a feature, not a failure.</span></div>
+        </div>
+      </div>
+
+      <div class="phase">
+        <span class="who">Phase 3 · Build the card — agent work, human publish gate</span>
+        <h4>Fit, price, audit, publish</h4>
+        <div class="steps">
+          <div class="step"><i>6</i><span>Fetch the coming week's fixtures for the 5 leagues; refresh squads, injuries, and team news.</span></div>
+          <div class="step"><i>7</i><span>Refit the model on fresh history, then push every match through the 14 adjustment layers (next section).</span></div>
+          <div class="step"><i>8</i><span>Import live Polymarket odds — executable ask prices only, never midpoints.</span></div>
+          <div class="step"><i>9</i><span>Generate a draft card → the agent audits every selection (filler gets removed) → publish the exact reviewed card. Publishing skips are forbidden shortcuts.</span></div>
+          <div class="step"><i>10</i><span>Dashboard rebuilds with your picks, prices, and history.</span></div>
+        </div>
+      </div>
+
+      <h3>What must never be touched</h3>
+      <p class="small">These are the rules that protect the money. Every one of them exists because something went wrong once without it:</p>
+      <ul class="small">
+        <li><b>The publish gate</b> — no card goes live without the full audit. No bypassing by editing files directly.</li>
+        <li><b>The settlement guard</b> — only finished matches settle, decided in Macau time. Future or live matches are skipped, always.</li>
+        <li><b>The bank pause</b> — if a band's bank can't cover its flat stake, that band stops producing picks. This is what benched High Risk.</li>
+        <li><b>Loss traps</b> — pick shapes that historically lost money are blocked from both risk bands.</li>
+        <li><b>The UEFA stop</b> — an unresolved midweek European match halts everything before fitting.</li>
+        <li><b>Pending picks are sacred</b> — an update never deletes or rewrites an existing live pick; new picks only fill empty slots.</li>
+      </ul>
+    </section>
+
+    <!-- ============ 2. WHY IT PICKS ============ -->
+    <section id="why">
+      <h2>2 · Why it picks what it picks</h2>
+      <p>Plain-language version of the math. No equations.</p>
+
+      <h3>Step 1 — the base model has an opinion</h3>
+      <p>The model looks at every team's attack and defense from real match history and produces two numbers per match: expected goals for the home team and for the away team. From those two numbers it can compute the probability of every scoreline — home win, draw, over 2.5 goals, anything.</p>
+
+      <h3>Step 2 — the 14 layers adjust the opinion</h3>
+      <p>Raw history isn't enough — form, injuries, and fatigue aren't in the scoreline. So before any probability is final, the two expected-goals numbers pass through 14 adjustment layers, each moving them up or down with evidence:</p>
+      <div>
+        <span class="layer-chip">1 Rolling blend</span><span class="layer-chip">2 Elo schedule strength</span><span class="layer-chip">3 Finishing quality</span><span class="layer-chip">4 Motivation</span><span class="layer-chip">5 Manager bounce</span><span class="layer-chip">6 Derby</span><span class="layer-chip">7 Injuries</span><span class="layer-chip">8 Euro fatigue</span><span class="layer-chip">9 Cup fatigue</span><span class="layer-chip">10 Rest days</span><span class="layer-chip">11 Rotation</span><span class="layer-chip">12 Luck regression</span><span class="layer-chip">13 Lambda cap</span><span class="layer-chip">14 Dixon-Coles rho</span>
+      </div>
+      <p class="small muted">A layer with no data for a match does nothing — it says NO_SIGNAL rather than inventing an adjustment. A context gate additionally blocks any pick whose key layers (1, 2, 7, 10 — plus 3 for goal markets) had no evidence. That's why the card sometimes has fewer picks than the ceiling: missing evidence removes candidates, and filler is never added to compensate.</p>
+
+      <h3>Step 3 — edge is the only reason to bet</h3>
+      <div class="callout blue">
+        <b class="title">Edge, in one example</b>
+        The model says: this team wins <b>60%</b> of the time. Polymarket prices it like a <b>55%</b> chance (odds 1.80 → 1/1.80 = 55.5%). The gap — you're getting paid for 55% while the truth is 60% — is the <b>edge</b>. Bet $10 at 1.80: fair value of the ticket is 0.60 × $18 = $10.80. You paid $10. The 80¢ is the edge. The system only publishes picks with edge ≥ 10%.
+      </div>
+
+      <h3>Step 4 — three products, three personalities</h3>
+      <div class="grid3">
+        <div class="stat">
+          <div class="k">Low Risk (band D)</div>
+          <div class="v">the earner</div>
+          <div class="s">Odds 1.70–2.70 · needs model probability ≥ 55% and edge ≥ 10% · up to 10 singles per week · $10 flat · live bank <b class="pos">$269.77</b></div>
+        </div>
+        <div class="stat">
+          <div class="k">High Risk (band C)</div>
+          <div class="v">benched</div>
+          <div class="s">Odds 2.50–5.00 · went 4W-21L · bank fell to <b class="neg">$4.00</b> — below one $10 stake, so the pause rule switched it off by itself. Stays benched until you decide otherwise.</div>
+        </div>
+        <div class="stat">
+          <div class="k">Parley</div>
+          <div class="v">the side engine</div>
+          <div class="s">Low-odds multi-leg slips (2-leg conservative + 3-leg balanced) · one leg per match · a verified losing leg kills the slip immediately · bank <b class="pos">$107.87</b></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 3. MONEY TRUTH ============ -->
+    <section id="money">
+      <h2>3 · The money truth</h2>
+      <p>Everything below is from the live database, read-only, on 2026-09-19.</p>
+
+      <div class="grid4">
+        <div class="stat"><div class="k">Low Risk</div><div class="v pos">+$169.77</div><div class="s">43W-27L-1P · 71 settled · ROI +23.9%</div></div>
+        <div class="stat"><div class="k">High Risk</div><div class="v neg">−$96.00</div><div class="s">4W-21L · 25 settled · benched</div></div>
+        <div class="stat"><div class="k">Parley</div><div class="v pos">+$27.87</div><div class="s">9W-5L · 14 slips · ROI +39.8%</div></div>
+        <div class="stat"><div class="k">Total</div><div class="v pos">+$101.64</div><div class="s">96 singles + 14 slips settled</div></div>
+      </div>
+
+      <h3>Three honest caveats — know which of these you own</h3>
+      <div class="callout amber">
+        <b class="title">① "Profitable" ≠ "proven profitable" yet</b>
+        +$101.64 across 110 settled bets is a good start, not statistical proof. At this sample size a lucky streak can still look like this. The trend matters more than the total: keep judging it monthly, not weekly. One encouraging pattern: <b>Low Risk has been in profit every month it has ever played</b> (May +$86.97, Aug +$16.77, Sep +$66.03) — the only losing stretch in the whole history is High Risk's May, which is already benched. The learning reviews exist precisely to catch it if the edge starts fading.
+      </div>
+      <div class="callout amber">
+        <b class="title">② Recorded P&amp;L assumes you always got the published price</b>
+        Settlement computes every win as stake × the odds <i>at publication</i>. You actually bet near kickoff at whatever the price had become. Measured drift is mostly −2% to −5%, occasionally worse — so your real-world number sits a little below the recorded one. You chose to accept this gap rather than keep a bet log; if the gap ever feels like it's growing, the fix-later list has the entry for it.
+      </div>
+      <div class="callout amber">
+        <b class="title">③ The system deletes its own price history</b>
+        Every odds refresh overwrites the previous snapshot, so the machine cannot see how prices moved between publication and kickoff — the exact thing you feel every week. Until that's fixed (fix-later #3), your eyes on Polymarket at bet time are the drift detector.
+      </div>
+
+      <h3>One paragraph you can repeat to anyone</h3>
+      <div class="card">
+        "It's a Dixon-Coles football model with 14 evidence layers on top. It only bets when its probability beats the Polymarket price by at least 10% edge, in three separate banks. Low Risk and Parley are in profit; High Risk lost its bank and the system benched it automatically. Agents run the whole weekly cycle — I authorize the run, read the report, and place about an hour of bets."
+      </div>
+    </section>
+
+    <!-- ============ 4. YOUR WEEKLY HOUR ============ -->
+    <section id="hour">
+      <h2>4 · Your weekly hour</h2>
+      <p>The whole week, from your side. Print this section if it helps.</p>
+
+      <div class="runstep">
+        <div class="n">1</div>
+        <div class="b">
+          <span class="time">Monday-ish · 5 minutes</span>
+          <h4>Start the run</h4>
+          <p>One message to the agent: <code>/stake</code> (full week) or <code>update</code> (lighter, when picks are still pending). That message is the authorization — nothing runs without it.</p>
+        </div>
+      </div>
+
+      <div class="runstep">
+        <div class="n">2</div>
+        <div class="b">
+          <span class="time">When the report lands · 15 minutes</span>
+          <h4>Read it with four checks</h4>
+          <ul>
+            <li><b>Blocked or not?</b> If the report says BLOCKED (usually an unresolved UEFA match) → do nothing. Wait for the agent's green light. Do not improvise picks.</li>
+            <li><b>Band status:</b> Low Risk live and bank healthy? High Risk stays benched — expected, ignore it.</li>
+            <li><b>Card size:</b> fewer picks than 10 is normal (evidence gates remove candidates). Zero picks is a valid, safe outcome — never ask for more.</li>
+            <li><b>Validation footer:</b> tests passed, no blockers mentioned. If any of that is missing, ask the agent why before betting.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="runstep">
+        <div class="n">3</div>
+        <div class="b">
+          <span class="time">Match days · ~1 hour before kickoff · 30–40 minutes</span>
+          <h4>Place the bets — with the walk-away rule</h4>
+          <p>Open the dashboard, then Polymarket. For every pick: compare the <b>live price</b> to the <b>published price</b> on the card, then use the traffic-light rule you set:</p>
+          <div class="tiers">
+            <div class="tier" style="background: var(--brand-soft);">
+              <h5><span class="dot" style="background: var(--brand);"></span> Price same or higher</h5>
+              <p>Bet normally. $10 flat per Low Risk single. A higher price is a gift — still bet.</p>
+            </div>
+            <div class="tier" style="background: var(--amber-soft);">
+              <h5><span class="dot" style="background: var(--amber);"></span> Dropped a little (within −5%)</h5>
+              <p>Bet. Small drift eats a slice of the edge but almost never kills it. This is your "a little difference is fine" zone.</p>
+            </div>
+            <div class="tier" style="background: var(--red-soft);">
+              <h5><span class="dot" style="background: var(--red);"></span> Dropped a lot (more than ~5%)</h5>
+              <p>Check the pick's edge on the card: edge 20%+ still has room → bet. Thin edge (10–15%) → the system would no longer pick it at this price → <b>skip</b>. Skipping is obeying the system, not doubting it. There is always next week.</p>
+            </div>
+          </div>
+          <p class="small"><b>Parley slips:</b> same idea on the combined price — if the slip's total price fell more than ~10%, or any leg's price collapsed, skip that slip.</p>
+          <p class="small"><b>Quick reference — how much drop a Low Risk pick survives:</b> edge 15% ≈ −4% · edge 20% ≈ −8% · edge 25% ≈ −12% · edge 30% ≈ −15%. Below those, the pick no longer qualifies.</p>
+        </div>
+      </div>
+
+      <div class="runstep">
+        <div class="n">4</div>
+        <div class="b">
+          <span class="time">After the weekend · 0 minutes</span>
+          <h4>Nothing</h4>
+          <p>Settlement, learning, and the next cycle's groundwork are agent work. You already did your part. If a report mentions a voided pick (bad data, match moved), that's the system cleaning up after itself — no action needed.</p>
+        </div>
+      </div>
+
+      <div class="callout red">
+        <b class="title">Never do</b>
+        Never settle a match manually, never edit the database, never publish a card yourself, never delete a pending pick, never ask an agent to "just add a couple more picks." Every one of those has a guarded, agent-run path that exists for a reason.
+      </div>
+    </section>
+
+    <!-- ============ 5. LAYER AUDIT ============ -->
+    <section id="audit">
+      <h2>5 · Layer audit — do the 14 layers earn their keep?</h2>
+      <p>You ordered the full audit. This is the judgment of all 14 adjustment layers, from two kinds of evidence, with an honest "cannot judge" where the evidence doesn't exist.</p>
+
+      <h3 id="audit-method">How the layers were judged</h3>
+      <div class="card">
+        <p><b>Evidence A — real money:</b> 32 of your 96 settled picks have layer records (recording started 2026-09-05). For those, we can compare what happened when a layer was active vs not. True, but thin.</p>
+        <p><b>Evidence B — season replay:</b> the 2025-26 season replayed on paper, using real historical bookmaker odds. Same matches, same selection rules, the model run once with all layers on, once with each single layer switched off. Whichever version of the fake season makes more money tells us the layer's contribution. Nothing real was bet; nothing in the repo changed.</p>
+        <p class="small muted">Verdicts: <span class="chip good">EARNS KEEP</span> removing it costs money · <span class="chip warn">NEUTRAL</span> no measurable difference · <span class="chip bad">CUT CANDIDATE</span> removing it helps · <span class="chip info">CANNOT JUDGE</span> no evidence exists — keep and re-audit later.</p>
+      </div>
+
+      <h3 id="audit-real">Evidence A — real money (32 picks, 20W-12L)</h3>
+      <p class="small muted">Win-loss with the layer active vs inactive on the pick's match. Numbers are counts out of 32 — directional only.</p>
+      <table>
+        <thead><tr><th>Layer</th><th class="num">Active W-L</th><th class="num">Inactive W-L</th><th>Real-money read</th></tr></thead>
+        <tbody>
+          <tr><td>1 Rolling blend</td><td class="num">12-8</td><td class="num">8-4</td><td>No signal either way</td></tr>
+          <tr><td>2 Elo schedule strength</td><td class="num">17-9</td><td class="num">3-3</td><td>Weakly positive, tiny n</td></tr>
+          <tr><td>3 Finishing quality</td><td class="num">4-3</td><td class="num">16-9</td><td>No signal either way</td></tr>
+          <tr><td>4 Motivation</td><td class="num">12-6</td><td class="num">8-6</td><td>Weakly positive, tiny n</td></tr>
+          <tr><td>5 Manager bounce</td><td class="num">—</td><td class="num">—</td><td>Never fired · no data</td></tr>
+          <tr><td>6 Derby</td><td class="num">1-0</td><td class="num">19-12</td><td>Fired once · no data</td></tr>
+          <tr><td>7 Injuries</td><td class="num">19-11</td><td class="num">1-1</td><td>Nearly always on · can't separate</td></tr>
+          <tr><td>8 Euro fatigue</td><td class="num">3-1</td><td class="num">17-11</td><td>Rarely fired · thin</td></tr>
+          <tr><td>9 Cup fatigue</td><td class="num">—</td><td class="num">—</td><td>Never fired · no data</td></tr>
+          <tr><td>10 Rest days</td><td class="num">15-7</td><td class="num">5-5</td><td>Weakly positive, tiny n</td></tr>
+          <tr><td>11 Rotation</td><td class="num">—</td><td class="num">—</td><td>Never fired · no data</td></tr>
+          <tr><td>12 Luck regression</td><td class="num">3-0</td><td class="num">17-12</td><td>Rarely fired · thin but interesting</td></tr>
+          <tr><td>13 Lambda cap</td><td class="num">—</td><td class="num">—</td><td>Never bound · no data</td></tr>
+          <tr><td>14 Dixon-Coles rho</td><td class="num">20-12</td><td class="num">—</td><td>Always on · structural, not testable this way</td></tr>
+        </tbody>
+      </table>
+      <p class="small muted">Bottom line of Evidence A: with 32 picks, no layer can be convicted or acquitted on real money alone. It tells us which layers actually <i>fire</i> (2, 4, 7, 10 regularly; 1, 3, 8, 12 occasionally; 5, 9, 11, 13, and mostly 6 basically never) — the firing map is what makes Evidence B necessary.</p>
+
+      <h3 id="audit-replay">Evidence B — season replay</h3>
+      <p class="small muted">2025-26 season replayed on paper for all four cached leagues (EPL, League 1, Serie A, La Liga): real historical bookmaker odds, exact Low Risk selection rules, $10 flat stakes, nothing real bet. The season is walked in blocks; the first blocks of each league are skipped as training warm-up. 16 versions of the model: all layers on (baseline), all layers off, and each layer individually removed. ~160 pretend bets per version.</p>
+
+      <div class="card" id="replay-results">
+        <h4 style="margin-top:0;">Four-league replay — the headline</h4>
+        <table>
+          <thead><tr><th>League</th><th class="num">All 14 layers ON</th><th class="num">All layers OFF</th><th>Layers' effect</th></tr></thead>
+          <tbody>
+            <tr><td>EPL</td><td class="num">12W-18L · −$69.80</td><td class="num">14W-16L · −$33.60</td><td class="neg">Hurt</td></tr>
+            <tr><td>League 1</td><td class="num">17W-18L · −$35.30</td><td class="num">20W-19L · −$19.90</td><td class="neg">Hurt slightly</td></tr>
+            <tr><td>Serie A</td><td class="num pos">27W-22L · +$38.80</td><td class="num neg">24W-26L · −$59.60</td><td class="pos">Helped a lot</td></tr>
+            <tr><td>La Liga</td><td class="num pos">24W-21L · +$22.90</td><td class="num pos">29W-21L · +$52.00</td><td>Both won; layers cost a little</td></tr>
+            <tr><td><b>Season total</b></td><td class="num">80W-79L · −$43.40</td><td class="num">87W-82L · −$61.10</td><td class="pos"><b>Stack earns +$17.70</b></td></tr>
+          </tbody>
+        </table>
+        <p class="small">Net verdict: the layer stack is <b>modestly positive overall</b> — it wins in Serie A and loses in EPL, and the sum is in its favor. There is no simple "layers good or bad"; they behave differently per league.</p>
+
+        <h4>Per-layer effect across all four leagues (removing the layer)</h4>
+        <table>
+          <thead><tr><th>Layer</th><th class="num">P&amp;L change when removed</th><th>Replay says</th></tr></thead>
+          <tbody>
+            <tr><td>4 Motivation</td><td class="num neg">−$45.80 (worse without it)</td><td><span class="chip good">HELPS most</span></td></tr>
+            <tr><td>10 Rest days</td><td class="num neg">−$44.50</td><td><span class="chip good">HELPS</span></td></tr>
+            <tr><td>14 Dixon-Coles rho</td><td class="num neg">−$28.80</td><td><span class="chip good">HELPS</span></td></tr>
+            <tr><td>12 Luck regression</td><td class="num neg">−$17.40</td><td><span class="chip good">HELPS overall</span> — but hurt in EPL specifically</td></tr>
+            <tr><td>2 Elo schedule strength</td><td class="num pos">+$33.50 (better without it)</td><td><span class="chip warn">HURTS most — flagged</span></td></tr>
+            <tr><td>1 Rolling blend</td><td class="num pos">+$19.40</td><td><span class="chip warn">HURTS — flagged</span></td></tr>
+            <tr><td>3 Finishing quality</td><td class="num pos">+$17.50</td><td><span class="chip warn">HURTS — flagged</span></td></tr>
+            <tr><td>5 Manager bounce · 6 Derby · 7 Injuries · 8 Euro fatigue · 9 Cup fatigue · 11 Rotation · 13 Lambda cap</td><td class="num">0 — never fired</td><td><span class="chip info">CANNOT JUDGE</span> (no historical context data to feed them; lambda cap = safety rail)</td></tr>
+          </tbody>
+        </table>
+
+        <div class="callout amber" style="margin-bottom:0;">
+          <b class="title">Honesty box — what this replay does NOT prove</b>
+          ① Every version lost money in aggregate — the replay bets against bookmaker odds, while your real edge may live in Polymarket prices specifically. A losing test environment makes small deltas partly noise. ② The same layer helps in one league and hurts in another (EPL vs Serie A) — one season per league cannot separate a real league effect from luck. ③ Real money weakly <i>defends</i> layer 2 (17W-9L when active) while the replay attacks it — unresolved disagreement, which is exactly why nothing gets cut today. ④ Where both tests agree — Motivation and Rest days help — the confidence is highest.
+        </div>
+      </div>
+
+      <h3>The profit timeline — one fact that reframes the audit</h3>
+      <div class="card">
+        <table>
+          <thead><tr><th></th><th class="num">May</th><th class="num">Aug</th><th class="num">Sep</th></tr></thead>
+          <tbody>
+            <tr><td>Low Risk</td><td class="num">23W-15L · +$86.97</td><td class="num">6W-5L · +$16.77</td><td class="num">14W-7L · +$66.03</td></tr>
+            <tr><td>High Risk</td><td class="num neg">4W-21L · −$96.00</td><td class="num muted">benched</td><td class="num muted">benched</td></tr>
+          </tbody>
+        </table>
+        <p class="small">Two things follow. <b>Low Risk has been profitable every month it has ever played</b> — the machine's only losing stretch is High Risk's May, which is already benched. And <b>the 14-layer stack is brand new</b>: 78 of the 96 settled picks predate it. Only 18 settled picks have ever run through the layers (11W-7L, +$38.95 — promising, tiny). So nobody can yet say the layers caused the profit, and nobody can say they hurt it. The audit above is the first real examination of them.</p>
+      </div>
+
+      <h3>Combined verdicts — and the decision</h3>
+      <table>
+        <thead><tr><th>Layer</th><th>Real money</th><th>Replay (4 leagues)</th><th>Verdict</th></tr></thead>
+        <tbody>
+          <tr><td>4 Motivation</td><td>Weakly positive (12-6)</td><td>Helps most</td><td><span class="chip good">EARNS KEEP</span> — both tests agree</td></tr>
+          <tr><td>10 Rest days</td><td>15W-7L when active</td><td>Helps (−$44.50)</td><td><span class="chip good">EARNS KEEP</span> — both tests agree</td></tr>
+          <tr><td>14 Dixon-Coles rho</td><td>Always on</td><td>Helps (−$28.80)</td><td><span class="chip good">EARNS KEEP</span></td></tr>
+          <tr><td>12 Luck regression</td><td>3W-0L (tiny)</td><td>Helps overall, hurt in EPL</td><td><span class="chip warn">WATCH</span> — league-dependent</td></tr>
+          <tr><td>1 Rolling blend</td><td>No signal</td><td>Hurts (+$19.40)</td><td><span class="chip warn">WATCH</span></td></tr>
+          <tr><td>2 Elo schedule strength</td><td>Weakly positive</td><td>Hurts most (+$33.50)</td><td><span class="chip warn">WATCH</span> — tests disagree</td></tr>
+          <tr><td>3 Finishing quality</td><td>No signal</td><td>Hurts (+$17.50)</td><td><span class="chip warn">WATCH</span></td></tr>
+          <tr><td>6 Derby · 8 Euro fatigue</td><td>Rarely fired</td><td>Never fired</td><td><span class="chip info">CANNOT JUDGE</span></td></tr>
+          <tr><td>5 Manager bounce · 9 Cup fatigue · 11 Rotation</td><td>Never fired</td><td>Never fired</td><td><span class="chip info">CANNOT JUDGE</span></td></tr>
+          <tr><td>7 Injuries</td><td>Always on — can't separate</td><td>Never fired</td><td><span class="chip info">CANNOT JUDGE</span></td></tr>
+          <tr><td>13 Lambda cap</td><td>—</td><td>No impact</td><td><span class="chip info">KEEP AS STRUCTURE</span> — safety rail</td></tr>
+        </tbody>
+      </table>
+      <div class="callout green">
+        <b class="title">Decision: change nothing today</b>
+        The stack as a whole earns +$17.70 per replayed season and Motivation, Rest days, and rho clearly pull their weight. The watch list is three layers — Rolling blend, Elo schedule strength, Finishing quality — where the replay says they cost money but the samples are one league-season each and real money hasn't confirmed. They become <i>cut candidates</i> only if they still hurt after another month of real results. If that happens: one instruction from you, one change, full validation — nothing automatic, nothing bundled.
+      </div>
+
+      <h3>Audit limitations, stated plainly</h3>
+      <ul class="small">
+        <li>One season, four leagues with cached data — a layer that matters only in Champions League weeks or May title races is underrepresented.</li>
+        <li>Layers that need live context data (injuries, rotation, news) had little or no historical feed — for those, "cannot judge" is the honest verdict, not a pass.</li>
+        <li>The replay uses bookmaker closing-style odds from football-data.co.uk, not Polymarket order books — good enough to rank layers, not to predict exact future P&amp;L.</li>
+        <li>Real-money evidence only exists since 2026-09-05. Every settled week from now on strengthens Evidence A automatically.</li>
+      </ul>
+    </section>
+
+    <!-- ============ 6. FIX LATER ============ -->
+    <section id="fixlater">
+      <h2>6 · Fix-later list</h2>
+      <p>Problems worth fixing in code — <b>recorded here, changed nowhere.</b> Nothing on this list happens unless you explicitly say so to an agent, one item at a time.</p>
+
+      <div class="card">
+        <h3 style="margin-top:0;">#1 · Show odds as percentages, Polymarket-style <span class="chip warn">your request</span></h3>
+        <p>Display prices as percentages (62% instead of 1.61) across the card and dashboard, matching how Polymarket shows prices. Makes bet-time comparison instant: card says 62, Polymarket says 57, you instantly see the drop. <b>Risk:</b> cosmetic only — display layer. <b>Effort:</b> small.</p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">#2 · The price-warning hole <span class="chip info">found in audit</span></h3>
+        <p>The dashboard's "PRICE MOVED" warning only fires in an edge case (when the pick's snapshot timestamp can't be parsed). With a normal fresh timestamp, a genuinely moved price shows only a benign gray note. Fix = always compare current vs recorded price when both exist. <b>Risk:</b> low. <b>Effort:</b> small.</p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">#3 · Odds history deleted on every refresh <span class="chip info">found in audit</span></h3>
+        <p>Each odds import deletes the previous snapshot, so drift between publication and kickoff can never be measured — the machine is blind to your main weekly annoyance. Fix = keep snapshots (append, don't overwrite). Enables a real drift report. <b>Risk:</b> low, but touches the odds pipeline — needs the full weekly validation. <b>Effort:</b> medium.</p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">#4 · No per-layer on/off switch <span class="chip info">found in audit</span></h3>
+        <p>Layer stack is all-14-or-nothing in config. A per-layer switch would let future audits run without custom tooling and let you act on this audit's verdicts safely. <b>Risk:</b> low if switch defaults match today's behavior exactly. <b>Effort:</b> small-medium.</p>
+      </div>
+
+      <div class="callout red">
+        <b class="title">House rule for this list</b>
+        One item per instruction, full weekly validation each time, never bundled with a prediction run. And the standing risk not on this list: ~1,350 lines of work — including this whole docs folder — sit uncommitted. One bad day loses it. Committing needs your explicit go; say the word separately.
+      </div>
+    </section>
+
+    <footer>
+      RolloStake Owner's Manual · generated 2026-09-19 by a docs-only session · sources: live database (read-only), WEEKLY_AGENT_HANDOFF.md, config/settings.json, repo code audit, season-replay experiment · the machine, its code, its config, its database, and its pending picks were not modified in any way.
+    </footer>
+  </main>
+</div>
+<script>
+  (function () {
+    var btn = document.getElementById('themeBtn');
+    var root = document.documentElement;
+    var saved = null;
+    try { saved = localStorage.getItem('rs-manual-theme'); } catch (e) {}
+    if (saved === 'dark' || saved === 'light') root.setAttribute('data-theme', saved);
+    function label() {
+      btn.textContent = root.getAttribute('data-theme') === 'dark' ? '☀️ Switch to light' : '🌙 Switch to dark';
+    }
+    btn.addEventListener('click', function () {
+      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      try { localStorage.setItem('rs-manual-theme', next); } catch (e) {}
+      label();
+    });
+    label();
+  })();
+</script>
+</body>
+</html>

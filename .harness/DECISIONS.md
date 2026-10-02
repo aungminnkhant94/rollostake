@@ -1,5 +1,33 @@
 # Decisions
 
+## 2026-10-02 — Recover first, then exclude unsupported forecasts
+
+- Improvement #1 is authorized: retry failed/insufficient league fits once
+  using broader real exact-league history and a larger iteration budget.
+  Covered fixtures remain eligible even when another fixture or league fails.
+- New official singles and Parley legs require persisted successful fit
+  eligibility; demo/default/unseen-team forecasts and unsupported quarter
+  lines in AH, OU, and TT are excluded before ranking and rechecked at save.
+- Legacy forecasts need recomputation before new publication. Pending picks,
+  settled history, and the existing UEFA/context/price/bank/review gates remain
+  in force. This implementation did not run a weekly card or write live data.
+
+## 2026-10-02 — GPT-6.1 Sol for RolloStake
+
+- Rollo selected GPT-6.1 Sol for future Codex work on this project. This
+  supersedes the September 23 GPT-6 Sol model preference; retain High reasoning
+  because this request changes only the model.
+- Keep `codex-sol` as the stable harness identity. This guidance records the
+  preference and does not change or verify the active app model.
+
+## 2026-09-23 — GPT-6 Sol High for RolloStake
+
+- Rollo selected GPT-6 Sol with High reasoning for future Codex work on this
+  project. This supersedes only the September 5 Astra High model preference.
+- Keep `codex-sol` as the stable harness identity; it does not verify or set
+  the active app model. The existing Codex/Kimi work division and scope gates
+  remain in force.
+
 ## 2026-09-08 — Separate weekly learning and European observation gate
 
 - The completed-card review is a separate stage: verify and settle eligible

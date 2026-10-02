@@ -341,7 +341,11 @@ def import_results(path: str) -> dict:
     now_utc = datetime.now(timezone.utc)
     with open(path, newline="", encoding="utf-8-sig") as f:
         for row in csv.DictReader(f):
-            match_id = resolve_match_id(row, statuses=("scheduled", "stale"))
+            match_id = resolve_match_id(
+                row,
+                statuses=("scheduled", "stale"),
+                allow_unknown_id_fallback=False,
+            )
             if not match_id:
                 skipped += 1
                 continue

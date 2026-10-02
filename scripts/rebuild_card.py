@@ -17,6 +17,8 @@ from config.settings import load_settings
 from dashboard.generator import DashboardGenerator
 from config.paths import DB_PATH
 from utils.match_resolver import parse_kickoff_utc
+from utils.odds_quality import find_incoherent_selections
+from utils.prediction_safety import publication_issues
 
 
 def _input_fingerprint():
@@ -26,7 +28,9 @@ def _input_fingerprint():
     root = Path(__file__).resolve().parents[1]
     for name in ['config/settings.json', 'analysis/edge_calculator.py',
                  'analysis/adjustment_layers.py', 'dashboard/generator.py',
-                 'scripts/rebuild_card.py', 'utils/player_news.py']:
+                 'scripts/rebuild_card.py', 'utils/player_news.py',
+                 'utils/prediction_safety.py', 'utils/odds_quality.py',
+                 'models/dixon_coles.py', 'models/core.py', 'main.py']:
         digest.update((root / name).read_bytes())
     return digest.hexdigest()
 
@@ -46,6 +50,21 @@ def _evidence_blockers(picks, bookmaker):
     blockers = []
     now = datetime.now(timezone.utc)
     with closing(sqlite3.connect(f'file:{Path(DB_PATH).as_posix()}?mode=ro', uri=True)) as conn:
+        blockers.extend(publication_issues(conn.cursor(), picks))
+        incoherent_by_match = {}
+        for match_id in {pick['match_id'] for pick in picks}:
+            odds_rows = conn.execute(
+                '''SELECT market,selection,odds FROM odds
+                   WHERE match_id=? AND bookmaker=? ORDER BY scraped_at DESC''',
+                (match_id, bookmaker),
+            ).fetchall()
+            latest = {}
+            for market, selection, odds in odds_rows:
+                latest.setdefault((market, selection), {
+                    'market': market, 'selection': selection, 'odds': odds,
+                })
+            incoherent_by_match[match_id] = find_incoherent_selections(list(latest.values()))
+
         for pick in picks:
             kickoff = parse_kickoff_utc(pick.get('kickoff'))
             if kickoff is None or kickoff <= now or (kickoff - now).days >= 7:
@@ -56,6 +75,10 @@ def _evidence_blockers(picks, bookmaker):
             row = conn.execute('SELECT odds,scraped_at FROM odds WHERE match_id=? AND market=? AND selection=? AND bookmaker=? ORDER BY scraped_at DESC LIMIT 1', (pick['match_id'],pick['market'],pick['selection'],bookmaker)).fetchone()
             if not row or not _fresh_timestamp(row[1], now) or abs(float(row[0]) - float(pick['odds'])) > 1e-8:
                 blockers.append(f"{pick['match_id']}: current exact-market odds missing, changed, or older than 6 hours")
+            if (pick['market'], pick['selection']) in incoherent_by_match.get(pick['match_id'], set()):
+                blockers.append(
+                    f"{pick['match_id']}: {pick['selection']} odds are logically inconsistent with related markets"
+                )
     return blockers
 
 
@@ -110,7 +133,8 @@ def draft_card(league: str = None):
     draft = dict(version=1, input_fingerprint=fingerprint, league=league,
                  singles=selections, new_parleys=slips, blockers=blockers,
                  overlap_removed=overlap_removed, capacity_removed=capacity_removed,
-                 context_blocks=calc.context_blocks)
+                 context_blocks=calc.context_blocks,
+                 production_exclusions=calc.production_blocks + getattr(dashboard, 'production_blocks', []))
     # Normalize tuples and JSON types for exact comparison with saved previews.
     return json.loads(json.dumps(draft)), picks, calc
 
@@ -150,6 +174,8 @@ def main():
     else:
         picks, calc = rebuild_card(league=args.league, reviewed=args.publish_reviewed)
     blocked_matches = {item["match_id"] for item in calc.context_blocks}
+    for item in calc.production_blocks:
+        print(f"SKIPPED {item['match_id']} | {item['selection']} | {item['reason']}")
     if blocked_matches:
         print(f"Context gate blocked candidates from {len(blocked_matches)} matches")
         for item in calc.context_blocks:

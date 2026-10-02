@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.paths import DB_PATH, DATA_DIR
 from utils.match_resolver import parse_kickoff_utc
 from utils.player_news import injury_news
+from utils.prediction_safety import prediction_issue, provenance_select, publication_issues, selection_issue
 
 @dataclass
 class Pick:
@@ -181,6 +182,7 @@ class EdgeCalculator:
         self.context_default_layers = tuple(int(value) for value in required.get("default", (1, 2, 7, 10)))
         self.context_goal_layers = tuple(int(value) for value in required.get("goal_markets", (1, 2, 3, 7, 10)))
         self.context_blocks: List[Dict] = []
+        self.production_blocks: List[Dict] = []
         self._context_block_keys = set()
         
     def kelly_stake(self, edge_pct: float, odds: float, model_prob: float) -> float:
@@ -305,7 +307,9 @@ class EdgeCalculator:
         c = conn.cursor()
         
         # Get predictions with odds
-        query = '''
+        self.production_blocks = []
+        metadata = provenance_select(c)
+        query = f'''
             SELECT 
                 m.match_id, m.home_team, m.away_team, m.league, m.kickoff,
                 COALESCE(p.adj_prob_home, p.prob_home_win) AS prob_home_win,
@@ -313,7 +317,7 @@ class EdgeCalculator:
                 COALESCE(p.adj_prob_away, p.prob_away_win) AS prob_away_win,
                 p.lambda_h, p.lambda_a,
                 p.prob_over_1_5, p.prob_over_2_5, p.prob_under_2_5, p.prob_btts_yes,
-                p.adjustment_note,
+                p.adjustment_note, {metadata},
                 m.home_fatigue_score, m.away_fatigue_score, m.fatigue_advantage,
                 o.market, o.selection, o.odds, o.implied_prob
             FROM matches m
@@ -340,6 +344,15 @@ class EdgeCalculator:
         for row in rows:
             kickoff_utc = parse_kickoff_utc(row['kickoff'])
             if kickoff_utc is not None and kickoff_utc <= now_utc:
+                continue
+
+            issue = prediction_issue(dict(row), row['match_id'], row['league'])
+            issue = issue or selection_issue(row['market'], row['selection'])
+            if issue:
+                self.production_blocks.append({
+                    'match_id': row['match_id'], 'market': row['market'],
+                    'selection': row['selection'], 'reason': issue,
+                })
                 continue
 
             # Map selection to model probability
@@ -1887,7 +1900,12 @@ class EdgeCalculator:
         
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
-        
+        issues = publication_issues(c, [vars(pick) for pick in top_picks
+                                        if not self._has_pending_pick_for_match(c, pick.match_id)])
+        if issues:
+            conn.close()
+            raise ValueError('Publication blocked: ' + '; '.join(issues))
+
         saved = []
         for pick in top_picks:
             if self._has_pending_pick_for_match(c, pick.match_id):
@@ -1915,6 +1933,11 @@ class EdgeCalculator:
         """Save risk-band picks without bankroll scaling."""
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
+        issues = publication_issues(c, [vars(pick) for pick in picks
+                                        if not self._has_pending_pick_for_match(c, pick.match_id)])
+        if issues:
+            conn.close()
+            raise ValueError('Publication blocked: ' + '; '.join(issues))
         saved = []
         for pick in picks:
             if self._has_pending_pick_for_match(c, pick.match_id):

@@ -4,6 +4,12 @@ Shared rules: read `C:/Users/aungm/.agents/AGENTS.md` and follow it — it is th
 
 This file is the working context for another model or agent taking over this repo.
 
+For repository orientation, task routing, source-of-truth boundaries, safe
+read-only checks, writer ownership, failure recovery, and completion evidence,
+read `docs/AGENT_START_HERE.md` after the mandatory harness context command.
+For an authorized full weekly run, continue from that guide into
+`WEEKLY_AGENT_HANDOFF.md`.
+
 <!-- ROLLO-HARNESS:START -->
 ## Rollo Harness — Multi-Agent Collaboration Protocol
 
@@ -17,7 +23,7 @@ repository command. It is required in addition to personal-context bootstrap:
 
 Use `codex-sol` when running in Codex/OpenAI and `kimi-k3` when running in Kimi Code.
 `codex-sol` is the existing harness identity, not an assertion that Sol is the
-active model. Keep that identity for continuity when using Astra High.
+active model. Keep that identity for continuity regardless of the active model.
 Do not ask the user to relay what another agent did if the information is available in `.harness`, Git history, or the working tree.
 
 ### During work
@@ -65,9 +71,10 @@ For `/stake`, full weekly predictions, or `update`, use the `rollostake-operatio
 
 ## Agent Model and Working Scope
 
-- Rollo selected **GPT-6 Astra with High reasoning** for Codex work on this
-  project on September 5, 2026. Honor that choice when model selection is
-  available. An instruction file does not change or verify the active app model.
+- Rollo selected **GPT-6.1 Sol** for Codex work on this project on October 2,
+  2026, retaining the existing **High reasoning** preference. Honor that choice
+  when model selection is available. An instruction file does not change or
+  verify the active app model.
 - Continue authorized work through verification. Resolve routine choices from
   project evidence; ask only when a missing answer materially affects the
   outcome or authorization. A model upgrade does not expand the task scope.
@@ -177,7 +184,7 @@ fatigue, cup fatigue, rest days, rotation, luck regression, lambda cap
 - STRONG / KEEP / CAUTION: quality labels from edge and learned historical performance. Do not assume STRONG is always best.
 - Learning: own settled RolloStake results matter most. Friend cards are secondary structure signals.
 - Official markets: `1X2`, `OU`, `BTTS`, `TT`, `AH`.
-- Quarter AH lines: avoid official picks until settlement supports half-win/half-loss accounting.
+- Quarter lines in AH, OU, and TT: exclude official picks until settlement supports half-win/half-loss accounting.
 
 ## Current Dashboard Behavior
 

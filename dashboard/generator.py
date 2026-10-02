@@ -19,6 +19,7 @@ from config.paths import DASHBOARD_DIR, DB_PATH, ensure_runtime_dirs
 from config.settings import load_settings
 from models.core import init_db
 from utils.match_resolver import parse_kickoff_utc
+from utils.prediction_safety import publication_issues
 
 
 class DashboardGenerator:
@@ -51,11 +52,24 @@ class DashboardGenerator:
         conn.row_factory = sqlite3.Row
         c = conn.cursor()
 
+        bookmaker = str(self.settings.get("default_bookmaker", "polymarket"))
         c.execute(
             """
             SELECT p.*, m.home_team, m.away_team, m.league, m.kickoff,
                    m.home_fatigue_score, m.away_fatigue_score, m.fatigue_advantage,
                    (SELECT MAX(pr.calculated_at) FROM predictions pr WHERE pr.match_id=p.match_id) AS latest_prediction_at,
+                   (SELECT MAX(o.scraped_at) FROM odds o
+                    WHERE o.match_id=p.match_id AND o.market=p.market
+                      AND o.selection=p.selection AND LOWER(o.bookmaker)=LOWER(?)
+                      AND ABS(o.odds-p.odds) < 0.00005) AS odds_scraped_at,
+                   (SELECT o.odds FROM odds o
+                    WHERE o.match_id=p.match_id AND o.market=p.market
+                      AND o.selection=p.selection AND LOWER(o.bookmaker)=LOWER(?)
+                    ORDER BY o.scraped_at DESC LIMIT 1) AS current_odds,
+                   (SELECT o.scraped_at FROM odds o
+                    WHERE o.match_id=p.match_id AND o.market=p.market
+                      AND o.selection=p.selection AND LOWER(o.bookmaker)=LOWER(?)
+                    ORDER BY o.scraped_at DESC LIMIT 1) AS current_odds_scraped_at,
                    (SELECT GROUP_CONCAT(DISTINCT l.slip_id)
                     FROM parley_legs l
                     JOIN parley_slips s ON s.id=l.slip_id
@@ -65,7 +79,8 @@ class DashboardGenerator:
             WHERE p.status = 'pending'
               AND m.status = 'scheduled'
             ORDER BY COALESCE(p.range_code, 'D'), m.kickoff, p.edge_pct DESC
-            """
+            """,
+            (bookmaker, bookmaker, bookmaker),
         )
 
         picks = [dict(row) for row in c.fetchall()]
@@ -536,6 +551,45 @@ class DashboardGenerator:
                 result["away"].append(row)
         return result
 
+    def _odds_notice(self, pick: Dict, now=None) -> str:
+        """Label a stored pick price as a timestamped snapshot, never live odds."""
+        now = now or datetime.now(timezone.utc)
+        try:
+            stamp = datetime.fromisoformat(str(pick.get("odds_scraped_at") or "").replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            age_hours = (now - stamp.astimezone(timezone.utc)).total_seconds() / 3600
+            captured = stamp.astimezone(self.display_tz).strftime("%b %d %H:%M Macau")
+        except (TypeError, ValueError):
+            try:
+                current_odds = float(pick.get("current_odds"))
+                recorded_odds = float(pick.get("odds"))
+                current_stamp = datetime.fromisoformat(
+                    str(pick.get("current_odds_scraped_at") or "").replace("Z", "+00:00")
+                )
+                if current_stamp.tzinfo is None:
+                    current_stamp = current_stamp.replace(tzinfo=timezone.utc)
+                captured = current_stamp.astimezone(self.display_tz).strftime("%b %d %H:%M Macau")
+                if abs(current_odds - recorded_odds) >= 0.00005:
+                    return (
+                        '<div class="pick-meta odds-warning"><strong>PRICE MOVED — '
+                        f'RECORDED @{recorded_odds:.2f}; CURRENT ASK @{current_odds:.2f}.</strong> '
+                        f'Current ask captured {html.escape(captured)}; not live. Do not bet at the recorded price.</div>'
+                    )
+            except (TypeError, ValueError):
+                pass
+            return (
+                '<div class="pick-meta odds-warning"><strong>ODDS SOURCE TIME UNKNOWN — '
+                'DO NOT BET AT THIS PRICE.</strong> Stored snapshot; not live.</div>'
+            )
+
+        if age_hours > 6 or age_hours < 0:
+            return (
+                '<div class="pick-meta odds-warning"><strong>STALE ODDS/EDGE — '
+                f'DO NOT BET AT THIS PRICE.</strong> Captured {html.escape(captured)}; not live.</div>'
+            )
+        return f'<div class="pick-meta">Odds captured {html.escape(captured)}; not live.</div>'
+
     def _render_pick(self, code: str, pick: Dict, index: int) -> str:
         quality = pick.get("quality") or "KEEP"
         quality_class = quality.lower()
@@ -563,6 +617,7 @@ class DashboardGenerator:
             retained_notice += (
                 f'<div class="pick-meta"><strong>Exposure:</strong> also included in pending Parley #{html.escape(slip_ids)}</div>'
             )
+        retained_notice += self._odds_notice(pick)
         
         # Get H2H and form
         h2h_html = self._get_h2h(pick.get('home_team', ''), pick.get('away_team', ''))
@@ -736,6 +791,7 @@ class DashboardGenerator:
         loss_traps = calc._loss_trap_segments()
         reliability = calc._settled_market_reliability()
         raw_candidates = calc.generate_picks(min_edge=0.02)
+        self.production_blocks = calc.production_blocks
         candidates = []
         for raw_pick in raw_candidates:
             pick = calc._apply_settled_reliability(raw_pick, "D", reliability)
@@ -832,12 +888,19 @@ class DashboardGenerator:
         with closing(sqlite3.connect(DB_PATH)) as conn:
             pnl, reserved = conn.execute("SELECT COALESCE(SUM(CASE WHEN status='settled' THEN pnl ELSE 0 END),0), COALESCE(SUM(CASE WHEN status='pending' THEN stake ELSE 0 END),0) FROM parley_slips").fetchone()
             available = float(self.settings.get('bankroll', 100)) + pnl - reserved
+            pending_labels = {
+                str(row[0]) for row in conn.execute(
+                    "SELECT DISTINCT label FROM parley_slips WHERE status='pending' AND label IS NOT NULL"
+                )
+            }
             used = {r[0] for r in conn.execute("SELECT l.match_id FROM parley_legs l JOIN parley_slips s ON s.id=l.slip_id WHERE s.status='pending'")}
             used.update(r[0] for r in conn.execute("SELECT match_id FROM picks WHERE status='pending'"))
             if singles is not None:
                 used.update(p.match_id for p in singles)
         slips = []
         for label, legs, boosters in [('Conservative 2-leg', 2, 0), ('Balanced 3-leg', 3, 1)]:
+            if label in pending_labels:
+                continue
             if available < stake:
                 break
             slip = self._build_parley_slip(label, [p for p in candidates if p['match_id'] not in used], legs, max_boosters=boosters)
@@ -854,6 +917,14 @@ class DashboardGenerator:
             slips = self.preview_parley_slips()
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
+        new_slips = [slip for slip in slips if not c.execute(
+            "SELECT 1 FROM parley_slips s JOIN parley_legs l ON l.slip_id=s.id WHERE s.slip_key=? LIMIT 1",
+            (self._parley_slip_key(slip),),
+        ).fetchone()]
+        issues = publication_issues(c, [leg for slip in new_slips for leg in slip['legs']])
+        if issues:
+            conn.close()
+            raise ValueError('Publication blocked: ' + '; '.join(issues))
         saved = []
         for slip in slips:
             slip_key = self._parley_slip_key(slip)
@@ -1400,6 +1471,7 @@ body {{ background:var(--background); color:var(--ink); min-height:100vh; font-f
 .pick-title {{ color:var(--ink); font-weight:600; font-size:1.125rem; }}
 .market-pill {{ display:inline-block; margin-right:8px; border:1px solid var(--line); border-radius:9999px; padding:2px 8px; color:var(--accent); background:var(--panel-strong); font-size:.72rem; font-weight:700; vertical-align:middle; }}
 .pick-meta {{ color:var(--muted); font-size:.875rem; margin-top:4px; }}
+.odds-warning {{ color:var(--bad); }}
 .badge {{ display:inline-block; margin-left:8px; border-radius:9999px; padding:4px 10px; font-size:.75rem; font-weight:600; vertical-align:middle; }}
 .badge.strong {{ color:#86efac; background:#22c55e33; }}
 .badge.keep {{ color:#93c5fd; background:#3b82f633; }}

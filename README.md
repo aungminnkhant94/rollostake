@@ -12,23 +12,32 @@ uncertain and are not guarantees of profit.
 
 ## Start here
 
-Read these files in order:
+For a visual overview, open
+[`docs/ROLLOSTAKE_VISUAL_GUIDE.html`](docs/ROLLOSTAKE_VISUAL_GUIDE.html) in any
+browser. It is a standalone guide to the architecture, weekly workflow, model,
+data, safety gates, and agent handoff process.
+
+Humans can read these files in order:
 
 1. [`README.md`](README.md) — orientation, setup, and repository map.
-2. [`PROJECT_SPEC.md`](PROJECT_SPEC.md) — intended behaviour, data contracts,
+2. [`docs/AGENT_START_HERE.md`](docs/AGENT_START_HERE.md) — task routing,
+   sources of truth, safe checks, write boundaries, and recovery guidance.
+3. [`PROJECT_SPEC.md`](PROJECT_SPEC.md) — intended behaviour, data contracts,
    implemented features, and known gaps.
-3. [`models/dixon_coles.py`](models/dixon_coles.py) — the core score model.
-4. [`analysis/adjustment_layers.py`](analysis/adjustment_layers.py) — the
+4. [`models/dixon_coles.py`](models/dixon_coles.py) — the core score model.
+5. [`analysis/adjustment_layers.py`](analysis/adjustment_layers.py) — the
    contextual expected-goals pipeline.
-5. [`analysis/edge_calculator.py`](analysis/edge_calculator.py) — candidate
+6. [`analysis/edge_calculator.py`](analysis/edge_calculator.py) — candidate
    generation, pricing, learned adjustments, and risk-band selection.
-6. [`models/core.py`](models/core.py) — SQLite schema and persistence layer.
-7. [`dashboard/generator.py`](dashboard/generator.py) — dashboard rendering.
-8. [`tests/`](tests/) — executable examples of important behaviour.
-9. [`WEEKLY_AGENT_HANDOFF.md`](WEEKLY_AGENT_HANDOFF.md) — the controlled
+7. [`models/core.py`](models/core.py) — SQLite schema and persistence layer.
+8. [`dashboard/generator.py`](dashboard/generator.py) — dashboard rendering.
+9. [`tests/`](tests/) — executable examples of important behaviour.
+10. [`WEEKLY_AGENT_HANDOFF.md`](WEEKLY_AGENT_HANDOFF.md) — the controlled
    production sequence and final-card audit.
 
-Agents working in this repository must also read [`AGENTS.md`](AGENTS.md).
+Agents use the automatically loaded [`AGENTS.md`](AGENTS.md), run its mandatory
+harness context command as the first repository command, and then read
+[`docs/AGENT_START_HERE.md`](docs/AGENT_START_HERE.md).
 
 ## Safe quick start
 
@@ -183,6 +192,7 @@ rollostake/
 ├── config/                    paths and active settings
 ├── dashboard/                 static dashboard generator and generated HTML
 ├── data/                      SQLite state and portable profiles
+├── docs/                      agent onboarding and operational guidance
 ├── friend_cards/              external cards used only for structure lessons
 ├── models/                    database layer and Dixon-Coles implementations
 ├── research/                  isolated historical experiments

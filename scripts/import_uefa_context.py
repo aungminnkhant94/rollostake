@@ -172,55 +172,61 @@ def collect_context(
     pool = _upcoming_pool(conn, upcoming_start, upcoming_end)
     conn.close()
 
-    relevant = []
-    unresolved = []
-    date_range = f"{observation_start.replace('-', '')}-{observation_end.replace('-', '')}"
+    relevant_by_id = {}
+    unresolved_by_id = {}
+    start = datetime.strptime(observation_start, "%Y-%m-%d")
+    end = datetime.strptime(observation_end, "%Y-%m-%d")
+    date_tokens = [
+        (start + timedelta(days=offset)).strftime("%Y%m%d")
+        for offset in range((end - start).days + 1)
+    ]
     for slug in COMPETITIONS:
-        url = f"{API_BASE}/{slug}/scoreboard?{urlencode({'dates': date_range, 'limit': 200})}"
-        data = _request_json(url)
-        for event in data.get("events") or []:
-            row = _event_row(event, slug, timezone_name)
-            if not row or not ({row['home_team'], row['away_team']} & set(pool)):
-                continue
-            if not row["completed"]:
-                unresolved.append(row)
-                continue
-            summary_url = f"{API_BASE}/{slug}/summary?{urlencode({'event': row['event_id']})}"
-            summary = _request_json(summary_url)
-            observations = {}
-            for team in (row["home_team"], row["away_team"]):
-                if team not in pool:
+        for date_token in date_tokens:
+            url = f"{API_BASE}/{slug}/scoreboard?{urlencode({'dates': date_token, 'limit': 200})}"
+            data = _request_json(url)
+            for event in data.get("events") or []:
+                row = _event_row(event, slug, timezone_name)
+                if not row or not ({row['home_team'], row['away_team']} & set(pool)):
                     continue
-                roster = _team_roster(summary, team)
-                events = _key_events(summary, team)
-                european_kickoff = parse_kickoff_utc(row["kickoff"])
-                next_domestic = next(
-                    (
-                        fixture
-                        for fixture in pool[team]
-                        if parse_kickoff_utc(fixture["kickoff"]) > european_kickoff
-                    ),
-                    None,
-                )
-                rest_hours = None
-                if next_domestic:
-                    rest_hours = round(
+                if not row["completed"]:
+                    unresolved_by_id[row["match_id"]] = row
+                    continue
+                summary_url = f"{API_BASE}/{slug}/summary?{urlencode({'event': row['event_id']})}"
+                summary = _request_json(summary_url)
+                observations = {}
+                for team in (row["home_team"], row["away_team"]):
+                    if team not in pool:
+                        continue
+                    roster = _team_roster(summary, team)
+                    events = _key_events(summary, team)
+                    european_kickoff = parse_kickoff_utc(row["kickoff"])
+                    next_domestic = next(
                         (
-                            parse_kickoff_utc(next_domestic["kickoff"]) - european_kickoff
-                        ).total_seconds()
-                        / 3600,
-                        1,
+                            fixture
+                            for fixture in pool[team]
+                            if parse_kickoff_utc(fixture["kickoff"]) > european_kickoff
+                        ),
+                        None,
                     )
-                observations[team] = {
-                    "statistics": _team_statistics(summary, team),
-                    **roster,
-                    **events,
-                    "next_domestic": next_domestic,
-                    "rest_hours_to_next_domestic": rest_hours,
-                }
-            row["observations"] = observations
-            row["score"] = f"{row['home_team']} {row['home_goals']}-{row['away_goals']} {row['away_team']}"
-            relevant.append(row)
+                    rest_hours = None
+                    if next_domestic:
+                        rest_hours = round(
+                            (
+                                parse_kickoff_utc(next_domestic["kickoff"]) - european_kickoff
+                            ).total_seconds()
+                            / 3600,
+                            1,
+                        )
+                    observations[team] = {
+                        "statistics": _team_statistics(summary, team),
+                        **roster,
+                        **events,
+                        "next_domestic": next_domestic,
+                        "rest_hours_to_next_domestic": rest_hours,
+                    }
+                row["observations"] = observations
+                row["score"] = f"{row['home_team']} {row['home_goals']}-{row['away_goals']} {row['away_team']}"
+                relevant_by_id[row["match_id"]] = row
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -228,8 +234,8 @@ def collect_context(
         "observation_window": {"from": observation_start, "to": observation_end},
         "upcoming_window": {"from": upcoming_start, "to": upcoming_end},
         "upcoming_teams": sorted(pool),
-        "matches": sorted(relevant, key=lambda item: (item["kickoff"], item["match_id"])),
-        "unresolved": unresolved,
+        "matches": sorted(relevant_by_id.values(), key=lambda item: (item["kickoff"], item["match_id"])),
+        "unresolved": sorted(unresolved_by_id.values(), key=lambda item: (item["kickoff"], item["match_id"])),
     }
 
 
