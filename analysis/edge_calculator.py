@@ -16,8 +16,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.paths import DB_PATH, DATA_DIR
 from utils.match_resolver import parse_kickoff_utc
-from utils.player_news import injury_news
+from utils.player_news import injury_news, news_role, enrich_news_positions
 from utils.prediction_safety import prediction_issue, provenance_select, publication_issues, selection_issue
+from utils.forecast_history import load_forecast_results, load_parley_leg_results
 
 @dataclass
 class Pick:
@@ -179,8 +180,8 @@ class EdgeCalculator:
             str(code).upper() for code in gate.get("blocked_ranges", ("C", "D"))
         }
         required = gate.get("required_layers", {}) or {}
-        self.context_default_layers = tuple(int(value) for value in required.get("default", (1, 2, 7, 10)))
-        self.context_goal_layers = tuple(int(value) for value in required.get("goal_markets", (1, 2, 3, 7, 10)))
+        self.context_default_layers = tuple(int(value) for value in required.get("default", (1, 2, 5, 7, 10, 11)))
+        self.context_goal_layers = tuple(int(value) for value in required.get("goal_markets", (1, 2, 3, 5, 7, 10, 11)))
         self.context_blocks: List[Dict] = []
         self.production_blocks: List[Dict] = []
         self._context_block_keys = set()
@@ -521,24 +522,7 @@ class EdgeCalculator:
 
     def _learned_performance_adjustments(self) -> Dict[str, Dict[Tuple[str, str], float]]:
         """Learn ranking adjustments from settled weekly performance segments."""
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
-        c = conn.cursor()
-        c.execute(
-            """
-            SELECT COALESCE(r.range_code, p.range_code) AS range_code,
-                   COALESCE(r.quality, p.quality) AS quality,
-                   p.market, p.selection, p.odds, m.home_team, m.away_team,
-                   r.result, COALESCE(r.stake, 0) AS stake, COALESCE(r.pnl, 0) AS pnl
-            FROM results r
-            LEFT JOIN picks p ON r.pick_id = p.id
-            LEFT JOIN matches m ON r.match_id = m.match_id
-            WHERE COALESCE(r.range_code, p.range_code) IS NOT NULL
-              AND r.result IN ('win', 'loss', 'push')
-            """
-        )
-        rows = [dict(row) for row in c.fetchall()]
-        conn.close()
+        rows = load_forecast_results(DB_PATH)
 
         by_range: Dict[str, List[Dict]] = {}
         for row in rows:
@@ -655,26 +639,11 @@ class EdgeCalculator:
         return reliability
 
     def _settled_market_reliability(self) -> Dict[str, Dict[str, Dict[str, float]]]:
-        """Load calibration evidence only where the original probability is known."""
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
-        rows = [
-            dict(row)
-            for row in conn.execute(
-                """
-                SELECT COALESCE(r.range_code, p.range_code) AS range_code,
-                       p.market, p.model_prob, r.result,
-                       COALESCE(r.stake, 0) AS stake,
-                       COALESCE(r.pnl, 0) AS pnl
-                FROM results r
-                JOIN picks p ON p.id = r.pick_id
-                WHERE r.result IN ('win', 'loss')
-                  AND p.model_prob IS NOT NULL
-                """
-            )
-        ]
-        conn.close()
-        return self._market_reliability_from_rows(rows)
+        """Only probabilities saved before kickoff support calibration."""
+        return self._market_reliability_from_rows(load_forecast_results(DB_PATH))
+
+    def _settled_parley_reliability(self) -> Dict[str, Dict[str, Dict[str, float]]]:
+        return self._market_reliability_from_rows(load_parley_leg_results(DB_PATH))
 
     def _apply_settled_reliability(
         self,
@@ -724,24 +693,7 @@ class EdgeCalculator:
         These are excluded from official selection. Card size is a ceiling,
         so a known weak segment is never reintroduced merely to fill slots.
         """
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
-        c = conn.cursor()
-        c.execute(
-            """
-            SELECT COALESCE(r.range_code, p.range_code) AS range_code,
-                   COALESCE(r.quality, p.quality) AS quality,
-                   p.market, p.selection, p.odds, m.home_team, m.away_team,
-                   r.result, COALESCE(r.stake, 0) AS stake, COALESCE(r.pnl, 0) AS pnl
-            FROM results r
-            LEFT JOIN picks p ON r.pick_id = p.id
-            LEFT JOIN matches m ON r.match_id = m.match_id
-            WHERE COALESCE(r.range_code, p.range_code) IS NOT NULL
-              AND r.result IN ('win', 'loss', 'push')
-            """
-        )
-        rows = [dict(row) for row in c.fetchall()]
-        conn.close()
+        rows = load_forecast_results(DB_PATH)
 
         by_range: Dict[str, List[Dict]] = {}
         for row in rows:
@@ -1597,15 +1549,18 @@ class EdgeCalculator:
                 return -0.025, f"H2H downgrades pick ({losses}/{len(rows)} recent misses)"
 
         totals = [int(item["home_goals"]) + int(item["away_goals"]) for item in rows]
-        btts_count = sum(1 for item in rows if int(item["home_goals"]) > 0 and int(item["away_goals"]) > 0)
         avg_total = sum(totals) / len(totals)
+        # Match scoring is not team-scoring or BTTS evidence. One-sided 4-0s
+        # must not support an Under solely because both teams rarely scored.
+        if market != "OU":
+            return 0.0, ""
         if side == "under":
-            if avg_total <= 2.2 or btts_count <= 2:
+            if avg_total <= 2.2:
                 return 0.02, f"H2H supports lower scoring (avg {avg_total:.1f})"
-            if avg_total >= 3.0 and btts_count >= 3:
+            if avg_total >= 3.0:
                 return -0.025, f"H2H downgrades lower scoring (avg {avg_total:.1f})"
         if side == "over":
-            if avg_total >= 3.0 or btts_count >= 3:
+            if avg_total >= 3.0:
                 return 0.02, f"H2H supports goals (avg {avg_total:.1f})"
             if avg_total <= 2.2:
                 return -0.02, f"H2H downgrades goals (avg {avg_total:.1f})"
@@ -1641,13 +1596,15 @@ class EdgeCalculator:
             return 0.0, ""
 
         if side in ("over", "under"):
-            total_hits = len(home_news) + len(away_news)
             attacking_hits = sum(
                 1
                 for item in home_news + away_news
                 if self._news_attack_hit(item)
             )
-            defensive_hits = max(0, total_hits - attacking_hits)
+            defensive_hits = sum(
+                news_role(item) in {"defense", "goalkeeper"}
+                for item in home_news + away_news
+            )
             delta = 0.0
             if side == "under":
                 delta = attacking_hits * 0.015 - defensive_hits * 0.01
@@ -1676,15 +1633,7 @@ class EdgeCalculator:
         return delta, f"injury/suspension news {direction} pick ({backed_hits} backed-team, {opponent_hits} opponent items)"
 
     def _news_attack_hit(self, item: Dict) -> bool:
-        text = " ".join(
-            str(item.get(field) or "")
-            for field in ("player", "status", "reason")
-        ).lower()
-        attack_words = (
-            "striker", "forward", "winger", "attacker", "playmaker",
-            "top scorer", "scorer", "goals", "hamstring", "calf"
-        )
-        return any(word in text for word in attack_words)
+        return news_role(item) == "attack"
 
     def _league_table(self, league: str, kickoff: str) -> Dict[str, Dict]:
         cache_key = ("table", league, kickoff[:10])
@@ -1827,6 +1776,7 @@ class EdgeCalculator:
             (team,),
         )
         rows = injury_news([dict(row) for row in c.fetchall()])
+        enrich_news_positions(c, team, rows)
         conn.close()
         self._context_cache[cache_key] = rows
         return rows

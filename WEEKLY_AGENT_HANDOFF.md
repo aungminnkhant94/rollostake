@@ -171,8 +171,9 @@ shrink the UEFA window to make an unresolved-match blocker disappear.
    Run the live command only when the dry run reports zero unresolved relevant
    matches. Record every completed relevant match and its affected domestic
    team. The live step stores only completed relevant UEFA matches, writes the
-   current weekly observation artifact, and refreshes European-schedule and
-   rotation review evidence for the coming domestic teams.
+   current weekly observation artifact, and refreshes European-schedule
+   coverage for the coming domestic teams. It does not certify rotation,
+   manager or international workload and preserves those independent reviews.
 
 7. Refresh post-transfer-window squads and positional depth. The dry run must
    validate all clubs before the live snapshot is replaced.
@@ -199,6 +200,19 @@ shrink the UEFA window to make an unresolved-match blocker disappear.
 
 9. Fit the model and save the 14-layer context audit.
 
+   Before fitting, collect sourced, dated, fixture-specific manager and rotation
+   reviews for teams whose candidates may be included. For long club gaps,
+   review international minutes/travel/return status. Follow
+   `docs/CONTEXT_REVIEW_FORMAT.md`, validate the exact scope, then import:
+
+   ```powershell
+   python scripts\import_context_reviews.py output\context-reviews.json --from-date $UpcomingFrom --to-date $UpcomingTo --dry-run
+   python scripts\import_context_reviews.py output\context-reviews.json --from-date $UpcomingFrom --to-date $UpcomingTo
+   ```
+
+   A missing review excludes affected candidates; it does not authorize a
+   fabricated zero-signal entry or removal of unrelated eligible fixtures.
+
    ```powershell
    python main.py --skip-scrape --no-fatigue --predictions-only
    ```
@@ -206,13 +220,22 @@ shrink the UEFA window to make an unresolved-match blocker disappear.
    Confirm each league was fitted only from completed rows with that exact
    league, prediction generation is limited to the configured future horizon,
    each eligible fixture has a `FITTED` forecast with the matching model league
-   and at least five real training matches, timestamps are current, and all 14
+   and at least eight real exact-league training matches per fixture team in
+   the capped fit sample, timestamps are current, and all 14
    adjustment layers were saved. Review reported exclusions: fitting retries
    once with broader exact-league history before skipping affected fixtures;
    valid fixtures in other leagues can continue. Existing UEFA/context gates
    still apply. `--no-fatigue` avoids
    the legacy separate fatigue pass; the approved adjustment stack still owns
    European, cup, rest, and rotation evidence.
+
+   Forecasts now persist separate home/away training counts. A 200-match league
+   total is insufficient proof of club coverage. Unknown legacy counts require
+   recomputation; existing pending picks remain intact. New manager/rotation
+   evidence is required by the context gate. A long club break does not itself
+   prove player rest. Before staking, refresh executable prices and official
+   lineups/international-return news; this planning-stage review cannot certify
+   a future final lineup.
 
 10. Fetch Polymarket odds safely. Continue to the live import only when the dry
    run has acceptable unresolved coverage, zero fake fixture creation, and no

@@ -250,12 +250,11 @@ def _team_context(observation: dict) -> dict:
     generated_at = observation["generated_at"]
     for team in observation["upcoming_teams"]:
         entry = dict(teams.get(team) or {})
-        entry.update(
-            {
-                "euro_schedule_checked": generated_at,
-                "rotation_risk": "reviewed_no_signal",
-            }
-        )
+        entry["euro_schedule_checked"] = generated_at
+        entry["euro_schedule_source"] = observation["source"]
+        entry["euro_schedule_window"] = dict(observation["observation_window"])
+        # UEFA schedule coverage cannot certify player rotation, manager news,
+        # or international workload, and must not overwrite their assessments.
         teams[team] = entry
     for match in observation["matches"]:
         for team, details in match["observations"].items():

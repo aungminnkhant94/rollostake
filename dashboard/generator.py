@@ -790,11 +790,17 @@ class DashboardGenerator:
         learned = calc._learned_performance_adjustments()
         loss_traps = calc._loss_trap_segments()
         reliability = calc._settled_market_reliability()
+        parley_reliability = calc._settled_parley_reliability()
         raw_candidates = calc.generate_picks(min_edge=0.02)
         self.production_blocks = calc.production_blocks
         candidates = []
         for raw_pick in raw_candidates:
             pick = calc._apply_settled_reliability(raw_pick, "D", reliability)
+            # Retain the singles downside safeguard; independent leg evidence
+            # may impose a larger penalty. Do not count two penalties twice.
+            parley_pick = calc._apply_settled_reliability(raw_pick, "P", parley_reliability)
+            if parley_pick.model_prob < pick.model_prob:
+                pick = parley_pick
             if calc.context_gate_enabled and pick.missing_context:
                 continue
             odds = float(pick.odds or 0)

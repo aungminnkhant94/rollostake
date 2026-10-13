@@ -1,6 +1,7 @@
 """
 Dixon-Coles Model Implementation
-Poisson-based goal prediction with time decay and home advantage.
+Poisson-based goal prediction with home advantage and a capped training window.
+Production has no time-decay weighting or shrinkage; research stays isolated.
 """
 
 import numpy as np
@@ -15,6 +16,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.paths import DB_PATH
+from collections import Counter
+from utils.match_resolver import parse_kickoff_utc
+
+
+def training_sample(matches, limit=200):
+    """One chronological boundary shared by fitting and its support audit."""
+    dates = [parse_kickoff_utc(match.date) for match in matches]
+    if any(date is None for date in dates):
+        raise ValueError("Invalid training match date")
+    return [match for _, match in sorted(zip(dates, matches), key=lambda pair: pair[0], reverse=True)[:limit]]
 
 @dataclass
 class MatchResult:
@@ -47,6 +58,7 @@ class DixonColesModel:
         self.avg_goals_away = 1.15
         self.fit_success = False
         self.training_matches = 0
+        self.team_training_matches = {}
         self.model_league = None
         
     def _dc_correction(self, home_goals, away_goals, lambda_h, lambda_a, rho):
@@ -109,13 +121,15 @@ class DixonColesModel:
         self.params = {}
         self.teams = set()
         self.training_matches = 0
+        self.team_training_matches = {}
         self.model_league = None
         if not matches:
             raise ValueError("Cannot fit an empty history")
         # Limit to most recent 200 matches for speed
-        if len(matches) > 200:
-            matches = sorted(matches, key=lambda x: x.date, reverse=True)[:200]
-            print(f"Using most recent 200 matches (from {len(matches)} total)")
+        available = len(matches)
+        matches = training_sample(matches)
+        if available > 200:
+            print(f"Using most recent 200 matches (from {available} total)")
         
         # Build team index
         for match in matches:
@@ -161,6 +175,9 @@ class DixonColesModel:
         }
         self.fit_success = True
         self.training_matches = len(matches)
+        self.team_training_matches = dict(Counter(
+            team for match in matches for team in (match.home_team, match.away_team)
+        ))
         leagues = {match.league for match in matches}
         self.model_league = next(iter(leagues)) if len(leagues) == 1 else None
         
@@ -330,6 +347,8 @@ class DixonColesModel:
             'model_status': 'FITTED' if self.fit_success and home_team in team_index and away_team in team_index else 'FALLBACK',
             'model_league': self.model_league,
             'training_matches': self.training_matches,
+            'home_training_matches': self.team_training_matches.get(home_team, 0),
+            'away_training_matches': self.team_training_matches.get(away_team, 0),
             'lambda_h': round(lambda_h, 3),
             'lambda_a': round(lambda_a, 3),
             'prob_home_win': round(prob_home, 3),
@@ -367,8 +386,9 @@ def save_prediction(match_id: str, preds: Dict):
         (match_id, lambda_h, lambda_a, prob_home_win, prob_draw, prob_away_win,
          prob_over_1_5, prob_over_2_5, prob_under_2_5, prob_btts_yes,
          adj_prob_home, adj_prob_draw, adj_prob_away, adjustment_note,
-         model_status, model_league, training_matches)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         model_status, model_league, training_matches,
+         home_training_matches, away_training_matches)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''', (
         match_id, 
         preds.get('lambda_h', 0),
@@ -387,6 +407,8 @@ def save_prediction(match_id: str, preds: Dict):
         preds.get('model_status', 'UNKNOWN'),
         preds.get('model_league'),
         preds.get('training_matches', 0),
+        preds.get('home_training_matches', 0),
+        preds.get('away_training_matches', 0),
     ))
     
     conn.commit()

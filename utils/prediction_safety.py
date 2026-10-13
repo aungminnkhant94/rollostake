@@ -5,10 +5,14 @@ import re
 
 
 MIN_TRAINING_MATCHES = 5
+# Operational evidence floor, not a claim that eight games calibrate a team.
+MIN_TEAM_TRAINING_MATCHES = 8
 PROVENANCE_COLUMNS = {
     "model_status": "'UNKNOWN'",
     "model_league": "NULL",
     "training_matches": "0",
+    "home_training_matches": "0",
+    "away_training_matches": "0",
 }
 
 
@@ -53,6 +57,12 @@ def prediction_issue(prediction, match_id, league):
     try:
         if int(prediction.get("training_matches") or 0) < MIN_TRAINING_MATCHES:
             return "insufficient real league training history"
+        for side in ("home", "away"):
+            count = prediction.get(f"{side}_training_matches")
+            if count is None:
+                return "per-team training support missing; recompute this fixture"
+            if int(count) < MIN_TEAM_TRAINING_MATCHES:
+                return f"insufficient {side}-team league support ({count}; minimum {MIN_TEAM_TRAINING_MATCHES})"
     except (TypeError, ValueError, OverflowError):
         return "invalid training provenance"
     return None

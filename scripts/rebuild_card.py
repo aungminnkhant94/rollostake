@@ -19,6 +19,8 @@ from config.paths import DB_PATH
 from utils.match_resolver import parse_kickoff_utc
 from utils.odds_quality import find_incoherent_selections
 from utils.prediction_safety import publication_issues
+from utils.context_reviews import context_review_issue
+from analysis.adjustment_layers import AdjustmentLayerEngine
 
 
 def _input_fingerprint():
@@ -30,8 +32,17 @@ def _input_fingerprint():
                  'analysis/adjustment_layers.py', 'dashboard/generator.py',
                  'scripts/rebuild_card.py', 'utils/player_news.py',
                  'utils/prediction_safety.py', 'utils/odds_quality.py',
+                 'utils/forecast_history.py',
+                 'utils/context_reviews.py',
                  'models/dixon_coles.py', 'models/core.py', 'main.py']:
         digest.update((root / name).read_bytes())
+    settings = load_settings()
+    context_path = Path(settings.get('adjustment_layers', {}).get('manual_context_file', 'data/team_context.json'))
+    if not context_path.is_absolute():
+        context_path = root / context_path
+    for path in (context_path, root/'data/external_card_profile.json'):
+        digest.update(str(path).encode())
+        digest.update(path.read_bytes() if path.exists() else b'MISSING')
     return digest.hexdigest()
 
 
@@ -49,6 +60,9 @@ def _evidence_blockers(picks, bookmaker):
     """Reject stale prices/predictions and already-started or uncertain fixtures."""
     blockers = []
     now = datetime.now(timezone.utc)
+    settings = load_settings()
+    gate = settings.get('context_gate', {})
+    context_engine = AdjustmentLayerEngine(settings)
     with closing(sqlite3.connect(f'file:{Path(DB_PATH).as_posix()}?mode=ro', uri=True)) as conn:
         blockers.extend(publication_issues(conn.cursor(), picks))
         incoherent_by_match = {}
@@ -66,6 +80,17 @@ def _evidence_blockers(picks, bookmaker):
             incoherent_by_match[match_id] = find_incoherent_selections(list(latest.values()))
 
         for pick in picks:
+            goal_market = str(pick.get('market') or '').upper() in {'OU','TT','BTTS'}
+            required = set(gate.get('required_layers', {}).get(
+                'goal_markets' if goal_market else 'default',
+                (1,2,3,5,7,10,11) if goal_market else (1,2,5,7,10,11)))
+            if gate.get('enabled', True):
+                for team in (pick.get('home_team'), pick.get('away_team')):
+                    for layer, kind in ((5, 'manager'), (11, 'rotation')):
+                        if layer in required:
+                            issue = context_review_issue(context_engine._team_context(team or ''), kind, pick.get('kickoff'), now)
+                            if issue:
+                                blockers.append(f"{pick['match_id']}: {team} {issue}")
             kickoff = parse_kickoff_utc(pick.get('kickoff'))
             if kickoff is None or kickoff <= now or (kickoff - now).days >= 7:
                 blockers.append(f"{pick['match_id']}: kickoff outside future seven-day window")

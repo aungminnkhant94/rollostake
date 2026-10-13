@@ -64,6 +64,27 @@ historical obligations, not a fresh endorsement.
 
 Record durable project/architectural decisions here. Do not use this file as a chat transcript.
 
+## 2026-10-13 — Authorized postmortem repairs and evidence boundaries
+
+- Rollo authorized implementing the postmortem recommendations. Correct injury
+  roles and misleading goal-market H2H reasoning; preserve flat stakes, ledger,
+  pending obligations and the reviewed-publication gate.
+- Superseding total-league-only coverage as sufficient selection evidence:
+  official forecasts must persist at least eight capped exact-league matches
+  per team. This is an evidence floor, not a performance-tuned threshold or
+  proof of calibration. Missing legacy counts require recomputation before new
+  use; existing picks are never rewritten.
+- Superseding key-presence/schedule-only context certification: manager and
+  rotation require sourced, dated fixture-specific reviews. UEFA writes its
+  own coverage only. Long club gaps require resolved player workload before
+  full-rest assumptions. The importer validates exact scope before merging.
+- Recovered after-kickoff ledger entries remain in accounting but cannot train
+  forecast ranking, loss traps or reliability. Independent Parley leg evidence
+  may strengthen downside calibration; do not double-count the singles penalty.
+- Decay/shrinkage remain isolated research. Chronological historical comparison
+  is permitted; missing historic context/executable prices prevent production
+  or profitability claims. No parameter promotion from this week's losses.
+
 ## 2026-09-04 — Rollo is never the inter-agent relay
 
 - Rollo initiates a weekly run once; he is not responsible for copying prompts,

@@ -38,7 +38,7 @@ class ModelFitSafetyTests(unittest.TestCase):
         model = DixonColesModel()
         result = SimpleNamespace(success=True, message='converged', fun=2.0, x=np.array([1., 1., 1., 1., 1.35]))
         with patch('models.dixon_coles.minimize', return_value=result), redirect_stdout(io.StringIO()):
-            model.fit([MatchResult('Home', 'Away', 1, 0, '2026-09-01', 'EPL')] * 5)
+            model.fit([MatchResult('Home', 'Away', 1, 0, '2026-09-01', 'EPL')] * 8)
         self.assertIsNone(prediction_issue(model.predict('Home', 'Away'), 'real', 'EPL'))
         self.assertIsNotNone(prediction_issue(model.predict('Home', 'New'), 'real', 'EPL'))
 
@@ -91,6 +91,7 @@ class ProductionSafetyTests(unittest.TestCase):
         init_db()
         self.kickoff = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
         self.pred = dict(model_status='FITTED', model_league='EPL', training_matches=20,
+                         home_training_matches=10, away_training_matches=10,
                          lambda_h=1.5, lambda_a=1.0, prob_home_win=.8, prob_draw=.1,
                          prob_away_win=.1, prob_over_2_5=.7, prob_under_2_5=.3,
                          prob_btts_yes=.6)
@@ -125,7 +126,8 @@ class ProductionSafetyTests(unittest.TestCase):
         picks = calc.generate_range_picks()
         self.assertEqual([p.match_id for p in picks], ['valid'])
         self.assertEqual({p['match_id'] for p in calc.production_blocks}, {'unknown', 'default', 'wrong', 'demo1'})
-        settings = {'ranges': {}, 'bankroll': 100, 'default_bookmaker': 'polymarket'}
+        settings = {'ranges': {}, 'bankroll': 100, 'default_bookmaker': 'polymarket',
+                    'context_gate': {'enabled': False}}
         with patch('scripts.rebuild_card.load_settings', return_value=settings), \
              patch('scripts.rebuild_card.EdgeCalculator', return_value=calc), \
              patch.object(DashboardGenerator, 'preview_parley_slips', return_value=[]), \
@@ -153,6 +155,62 @@ class ProductionSafetyTests(unittest.TestCase):
         candidates = calc.generate_picks(min_edge=0)
         self.assertEqual({p.selection for p in candidates}, {'Home Win', 'Over 1.5'})
         self.assertEqual(len(calc.production_blocks), 3)
+
+    def test_thin_team_is_rejected_at_candidate_and_save_boundaries(self):
+        self.add_fixture('valid')
+        self.add_fixture('thin')
+        save_prediction('thin',dict(self.pred,away_training_matches=4))
+        calc=self.calculator()
+        self.assertEqual([p.match_id for p in calc.generate_range_picks()],['valid'])
+        with self.assertRaisesRegex(ValueError,'insufficient away-team'):
+            calc.save_range_picks([self.pick('thin')])
+        with closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM picks').fetchone()[0],0)
+
+    def test_legacy_fitted_prediction_without_team_counts_is_not_reused(self):
+        self.add_fixture('legacy')
+        with closing(sqlite3.connect(self.db)) as conn,conn:
+            conn.execute('ALTER TABLE predictions DROP COLUMN home_training_matches')
+            conn.execute('ALTER TABLE predictions DROP COLUMN away_training_matches')
+        self.assertEqual(self.calculator().generate_picks(),[])
+        init_db()
+        with closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(conn.execute('SELECT model_status,home_training_matches,away_training_matches FROM predictions').fetchone(),('FITTED',0,0))
+        self.assertEqual(self.calculator().generate_picks(),[])
+
+    def test_source_review_is_rechecked_at_publication(self):
+        self.add_fixture('valid')
+        now=datetime.now(timezone.utc)
+        review=dict(status='reviewed',value='no_signal',source='https://club.example/news',
+                    notes='Current evidence checked',observed_at=now.isoformat(),fixture_kickoff=self.kickoff)
+        context={'teams':{team:{kind+'_review':dict(review) for kind in ('manager','rotation')}
+                          for team in ('Home','Away')}}
+        path=Path(self.tmp.name)/'context.json'
+        path.write_text(json.dumps(context))
+        settings={'context_gate':{'enabled':True},'adjustment_layers':{'manual_context_file':str(path)}}
+        with patch('scripts.rebuild_card.load_settings',return_value=settings):
+            self.assertEqual(_evidence_blockers([vars(self.pick('valid'))],'polymarket'),[])
+            context['teams']['Away']['rotation_review']['observed_at']=(now-timedelta(days=8)).isoformat()
+            path.write_text(json.dumps(context))
+            self.assertTrue(any('Away rotation review stale' in message for message in _evidence_blockers([vars(self.pick('valid'))],'polymarket')))
+
+    def test_context_file_edit_invalidates_reviewed_draft(self):
+        self.add_fixture('valid')
+        context_path=Path(self.tmp.name)/'context.json'
+        context_path.write_text('{"teams":{}}')
+        settings={'context_gate':{'enabled':False},'adjustment_layers':{'manual_context_file':str(context_path)},
+                  'ranges':{},'bankroll':100,'default_bookmaker':'polymarket'}
+        calc=self.calculator()
+        with patch('scripts.rebuild_card.load_settings',return_value=settings), \
+             patch('scripts.rebuild_card.EdgeCalculator',return_value=calc), \
+             patch.object(DashboardGenerator,'preview_parley_slips',return_value=[]):
+            draft,_,_=draft_card()
+            reviewed=Path(self.tmp.name)/'reviewed.json'
+            reviewed.write_text(json.dumps(draft))
+            context_path.write_text('{"teams":{},"new_review":"changed"}')
+            with self.assertRaisesRegex(ValueError,'no longer matches'):rebuild_card(reviewed=reviewed)
+        with closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM picks').fetchone()[0],0)
 
     def test_save_guards_reject_manual_unsafe_singles_and_parleys(self):
         self.add_fixture('default', 'FALLBACK')

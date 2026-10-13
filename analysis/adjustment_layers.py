@@ -20,6 +20,8 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from config.paths import DB_PATH, PROJECT_ROOT
 from utils.match_resolver import parse_kickoff_utc
 from utils.match_history import reconcile_history
+from utils.player_news import news_role, enrich_news_positions
+from utils.context_reviews import context_review_issue
 
 
 DOMESTIC_LEAGUES = {"EPL", "L1", "Bundesliga", "SerieA", "LaLiga"}
@@ -183,7 +185,7 @@ class AdjustmentLayerEngine:
             moves, home_lambda, away_lambda, home, away, league, kickoff
         )
         home_lambda, away_lambda = self._layer_manager(
-            moves, home_lambda, away_lambda, home, away
+            moves, home_lambda, away_lambda, home, away, kickoff
         )
         home_lambda, away_lambda = self._layer_derby(
             moves, home_lambda, away_lambda, home, away
@@ -474,12 +476,13 @@ class AdjustmentLayerEngine:
         lambda_a: float,
         home: str,
         away: str,
+        kickoff: str = "",
     ) -> Tuple[float, float]:
         before_h, before_a = lambda_h, lambda_a
-        home_mult, home_note = self._manager_multiplier(home)
-        away_mult, away_note = self._manager_multiplier(away)
+        home_mult, home_note = self._manager_multiplier(home, kickoff)
+        away_mult, away_note = self._manager_multiplier(away, kickoff)
         manager_reviewed = all(
-            any(key in self._team_context(team) for key in ("manager_bounce", "manager"))
+            context_review_issue(self._team_context(team), "manager", kickoff) is None
             for team in (home, away)
         )
         lambda_h *= home_mult
@@ -493,7 +496,7 @@ class AdjustmentLayerEngine:
             before_a,
             lambda_h,
             lambda_a,
-            "; ".join(notes) or "no manager-bounce signal",
+            "; ".join(notes) or ("sourced manager review: no signal" if manager_reviewed else "manager review missing, stale or unscoped"),
             active=bool(notes),
             evidence_state=None if manager_reviewed else EVIDENCE_MISSING,
         )
@@ -660,6 +663,13 @@ class AdjustmentLayerEngine:
         lambda_a *= away_mult
         notes = [note for note in (home_note, away_note) if note]
         active = abs(home_mult - 1.0) >= 0.005 or abs(away_mult - 1.0) >= 0.005
+        target = parse_kickoff_utc(kickoff)
+        long_gap_unreviewed = any(
+            last is not None and target is not None
+            and (target-last).total_seconds() >= 14*86400
+            and context_review_issue(self._team_context(team), "international", kickoff) is not None
+            for team, last in ((home, home_last), (away, away_last))
+        )
         self._record(
             moves,
             10,
@@ -670,7 +680,7 @@ class AdjustmentLayerEngine:
             lambda_a,
             "; ".join(notes) or "no rest-days signal",
             active=active,
-            evidence_state=EVIDENCE_MISSING if home_last is None or away_last is None else None,
+            evidence_state=EVIDENCE_MISSING if home_last is None or away_last is None or long_gap_unreviewed else None,
         )
         return lambda_h, lambda_a
 
@@ -689,7 +699,10 @@ class AdjustmentLayerEngine:
         lambda_h *= home_mult
         lambda_a *= away_mult
         notes = [note for note in (home_note, away_note) if note]
-        rotation_reviewed = all("rotation_risk" in self._team_context(team) for team in (home, away))
+        rotation_reviewed = all(
+            context_review_issue(self._team_context(team), "rotation", kickoff) is None
+            for team in (home, away)
+        )
         self._record(
             moves,
             11,
@@ -698,9 +711,9 @@ class AdjustmentLayerEngine:
             before_a,
             lambda_h,
             lambda_a,
-            "; ".join(notes) or "no rotation trigger",
+            "; ".join(notes) or ("sourced rotation review: no signal" if rotation_reviewed else "rotation review missing, stale or unscoped"),
             active=bool(notes),
-            evidence_state=None if notes or rotation_reviewed else EVIDENCE_MISSING,
+            evidence_state=None if rotation_reviewed else EVIDENCE_MISSING,
         )
         return lambda_h, lambda_a
 
@@ -820,9 +833,11 @@ class AdjustmentLayerEngine:
             return 1.02, f"{team} relegation-pressure motivation"
         return 1.0, ""
 
-    def _manager_multiplier(self, team: str) -> Tuple[float, str]:
+    def _manager_multiplier(self, team: str, kickoff: str = "") -> Tuple[float, str]:
         context = self._team_context(team)
-        value = str(context.get("manager_bounce") or context.get("manager") or "").lower()
+        if context_review_issue(context, "manager", kickoff):
+            return 1.0, ""
+        value = context["manager_review"]["value"]
         if value in ("positive", "new_positive", "bounce", "good"):
             return 1.03, f"{team} positive manager bounce"
         if value in ("negative", "transition", "bad"):
@@ -882,12 +897,19 @@ class AdjustmentLayerEngine:
         if days <= 4:
             return 0.98, f"{team} limited rest ({days:.0f}d)"
         if days >= 8:
-            return 1.01, f"{team} full rest ({days:.0f}d)"
+            context = self._team_context(team)
+            issue = context_review_issue(context, "international", kickoff)
+            if issue:
+                return 1.0, f"{team} club gap {days:.0f}d; {issue}, no full-rest bonus"
+            if context["international_review"]["value"] != "clear":
+                return 1.0, f"{team} international workload flagged; no full-rest bonus"
+            return 1.01, f"{team} full rest ({days:.0f}d), player workload reviewed"
         return 1.0, ""
 
     def _rotation_multiplier(self, team: str, kickoff: str) -> Tuple[float, str]:
         context = self._team_context(team)
-        risk = str(context.get("rotation_risk") or "").lower()
+        reviewed = context_review_issue(context, "rotation", kickoff) is None
+        risk = context["rotation_review"]["value"] if reviewed else ""
         if risk in ("high", "true", "yes"):
             return 0.95, f"{team} manual high rotation risk"
         if risk in ("medium", "moderate"):
@@ -1199,18 +1221,9 @@ class AdjustmentLayerEngine:
             """,
             (team,),
         )
-        from utils.player_news import injury_news, player_key
+        from utils.player_news import injury_news
         rows = injury_news([dict(row) for row in c.fetchall()])
-        c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='squad_players'")
-        if c.fetchone():
-            c.execute("SELECT player_name, position FROM squad_players WHERE team = ?", (team,))
-            positions = {
-                player_key(team, player_name): position
-                for player_name, position in c.fetchall()
-                if player_name
-            }
-            for row in rows:
-                row["position"] = positions.get(player_key(team, row.get("player")), "")
+        enrich_news_positions(c, team, rows)
         conn.close()
         self._cache[key] = rows
         return rows
@@ -1326,18 +1339,10 @@ class AdjustmentLayerEngine:
         return re.sub(r"[^a-z0-9]+", "", text.casefold())
 
     def _news_attack_hit(self, item: Dict) -> bool:
-        text = " ".join(
-            str(item.get(field) or "")
-            for field in ("player", "status", "reason", "position")
-        ).lower()
-        return any(word in text for word in ("striker", "forward", "winger", "attacker", "playmaker", "top scorer", "scorer", "goal"))
+        return news_role(item) == "attack"
 
     def _news_defense_hit(self, item: Dict) -> bool:
-        text = " ".join(
-            str(item.get(field) or "")
-            for field in ("player", "status", "reason", "position")
-        ).lower()
-        return any(word in text for word in ("defender", "defense", "centre-back", "center-back", "full-back", "goalkeeper", "keeper", "gk"))
+        return news_role(item) in {"defense", "goalkeeper"}
 
     def _probabilities(self, lambda_h: float, lambda_a: float) -> Dict[str, float]:
         max_goals = 10

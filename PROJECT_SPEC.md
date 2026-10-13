@@ -1,6 +1,6 @@
 # RolloStake Project Specification
 
-**Version:** 0.4
+**Version:** 0.5
 **Status:** Evidence-based implementation contract
 **Baseline date:** 2026-09-03
 **Implementation update:** 2026-09-11 — automated UEFA context import and audited weekly publication
@@ -8,6 +8,8 @@
 settlement/void behavior, agent runbook, and date-scoped weekly commands
 **Implementation update:** 2026-10-02 — bounded fit recovery, persisted model
 eligibility, and automatic exclusion of unsupported split goal lines
+**Implementation update:** 2026-10-13 — explicit injury roles, prospective
+learning, per-team fit support, sourced context reviews and isolated model comparison
 **Scope:** Production weekly prediction workflow, persistent data, official cards,
 settlement, dashboard, and isolated research tooling.
 
@@ -168,7 +170,7 @@ migrations. The persistent entities are:
 |---|---|
 | `matches` | Fixtures, kickoff, league, score, status, and fatigue summary. |
 | `odds` | Bookmaker market selections, decimal prices, implied probability, and collection time. |
-| `predictions` | One current model prediction per match, including lambdas, market probabilities, `model_status`, `model_league`, and `training_matches`. |
+| `predictions` | One current model prediction per match, including lambdas, market probabilities, `model_status`, `model_league`, total `training_matches`, and home/away team training counts. |
 | `prediction_adjustment_layers` | Per-match, per-layer before/after lambdas, notes, activity, and evidence state. |
 | `picks` | Official single selections, band, price, probability, edge, stake, status, and denormalized settlement. |
 | `results` | Auditable settled single-pick history and P&L. |
@@ -225,7 +227,9 @@ team pool with the current Champions League, Europa League, and Conference
 League scoreboards. It fails closed when a relevant match is unresolved. For
 completed relevant matches it stores normalized match rows, writes
 `data/uefa_context_weekly.json`, and refreshes each coming team's European
-schedule and rotation-review evidence in `data/team_context.json`.
+schedule coverage in `data/team_context.json`, preserving independent manager,
+rotation and international-workload reviews. UEFA schedule collection alone
+does not certify those reviews.
 
 **Required:** Run the command in dry-run mode before the live import. Review
 the saved scores, starters, substitutions and minutes, injuries, discipline,
@@ -278,7 +282,14 @@ parameters cannot mark a model fitted. A partially covered successful fit can
 still predict its covered fixtures; other fixtures are excluded individually.
 
 New official selections require persisted `model_status='FITTED'`, a matching
-`model_league`, and at least five actual training matches. `FITTED` is emitted
+`model_league`, at least five actual training matches and **at least eight
+matches for each fixture team in the actual capped fit set**. Eight is an
+operational minimum, not proof of calibrated uncertainty. Counts are stored
+as `home_training_matches` and `away_training_matches`; absent legacy counts
+read/migrate as zero and require recomputation before new official use. The
+newest-200 window sorts parsed UTC kickoffs, including mixed local/ISO dates.
+Production remains unweighted and unregularized; decay/shrinkage are research
+options only. `FITTED` is emitted
 only when optimization succeeded and both fixture teams have fitted parameters.
 Old predictions migrate as `UNKNOWN`, requiring a fresh fit before new official
 use. Failed current-scope fixtures have their existing forecast marked
@@ -387,10 +398,28 @@ Every official single must:
 5. avoid learned loss traps and hard-coded repeated-loss shapes; and
 6. be affordable from the band's live bank.
 
-The context gate requires layers 1, 2, 7, and 10 for every market. `OU`, `TT`,
+The context gate requires layers 1, 2, 5, 7, 10, and 11 for every market. `OU`, `TT`,
 and `BTTS` additionally require layer 3. `MISSING_DATA`, `UNKNOWN`, an absent
 row, or an unavailable audit schema blocks the candidate; `ACTIVE`,
 `NO_SIGNAL`, and `NOT_APPLICABLE` are usable evidence states.
+
+Manager and rotation coverage require fixture-specific `manager_review` and
+`rotation_review` objects with value, source, observations, evidence time and
+kickoff. Reviews must precede kickoff, be known now, and fall within seven
+days of now and kickoff. Publication rechecks their currency. A UEFA schedule
+check writes only UEFA coverage and preserves independent context reviews.
+It cannot certify rotation or international workload. Full-rest bonuses after
+an eight-day club gap require a reviewed clear international-workload check;
+a fourteen-day or longer gap without resolved workload marks rest evidence
+missing. Structured, scope-validated imports and source requirements are in
+`docs/CONTEXT_REVIEW_FORMAT.md`.
+
+Injury roles come from roster positions or bounded explicit role words in
+legacy reason text. Goalkeeper/defender roles follow the defensive branch;
+injury locations and player names cannot imply attack. Unknown roles retain
+the existing generic injury penalty but contribute no invented defensive
+support to explanations. Match-total H2H support uses match scoring, not a
+low BTTS count or evidence borrowed by team totals.
 
 The live bank is starting bank plus settled P&L for that band. If the bank is
 below one flat stake, the band is paused. A refresh never deletes, supersedes,
@@ -405,6 +434,13 @@ risk band. The selector may adjust ranking using band-specific performance by
 quality, market, exposure family, selection type, goal/handicap line,
 market-plus-line, and odds bucket. Minimum sample sizes and bounded adjustments
 must prevent a single result from dominating ranking.
+
+All three singles learners share `utils/forecast_history.py`: a saved finite
+probability, UTC creation before parsed kickoff, consistent pick/result
+identity, elapsed result window and settlement time known at evaluation are
+required. Recovered after-kickoff ledger rows remain in accounting and banks
+but do not train ranking, loss traps or market reliability. Model-version
+segmentation remains a gap for older eligible records.
 
 For settled official picks that preserve their original model probability, the
 selector also performs downside-only market calibration. A market needs at
@@ -434,6 +470,13 @@ settled loss traps override it.
 
 Parley is a separate product track, not another display of Low Risk singles.
 It has its own persisted slips, legs, settlement, history, and P&L.
+
+Leg-probability calibration uses eligible pre-kickoff Parley records and each
+leg's result, even when its slip lost on another leg. Reused historical
+match/market/selection legs count once. Unit-leg price returns are a downside
+calibration diagnostic, not actual slip P&L. Candidates use the larger of the
+singles downside penalty and the independent leg penalty, never their sum.
+The existing singles segment ranking/shape safeguards remain secondary inputs.
 
 Candidate requirements are:
 
@@ -646,6 +689,15 @@ Research must not update the live SQLite database, current picks, settled
 results, or dashboard. A configuration or model can enter production only
 after review and credible holdout evidence, followed by an explicit code,
 configuration, test, and specification change.
+
+`scripts/validate_shadow_models.py` additionally runs a SELECT-only
+chronological base-model comparison. It uses training results available at
+each cutoff, fixed decay/shrinkage options, identical fixture support and
+holdout matches, and stores forecasts/scores and the live DB hash. Its
+unweighted vector likelihood is regression-checked against production,
+including probability flooring. It cannot replay missing historical context,
+quote executable odds/closing prices or establish card ROI; its variants are
+never imported by the production pipeline.
 
 ## 14. Known gaps and limitations
 
