@@ -14,11 +14,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config.paths import DB_PATH, DATA_DIR
+from config.paths import DB_PATH, DATA_DIR, PROJECT_ROOT
 from utils.match_resolver import parse_kickoff_utc
 from utils.player_news import injury_news, news_role, enrich_news_positions
 from utils.prediction_safety import prediction_issue, provenance_select, publication_issues, selection_issue
 from utils.forecast_history import load_forecast_results, load_parley_leg_results
+from utils.league_standings import table_for_fixture
 
 @dataclass
 class Pick:
@@ -165,6 +166,7 @@ class EdgeCalculator:
         range_configs: Dict[str, RangeConfig] = None,
         bookmaker: str = None,
         context_gate: Dict = None,
+        standings_path: Path = None,
     ):
         self.bankroll = bankroll
         self.staking_mode = (staking_mode or ('kelly' if use_kelly else 'flat')).lower()
@@ -174,6 +176,7 @@ class EdgeCalculator:
         self.range_configs = range_configs or self.DEFAULT_RANGES
         self.bookmaker = bookmaker
         self._context_cache = {}
+        self.standings_path = PROJECT_ROOT/str(standings_path or 'data/league_standings.json')
         gate = context_gate or {}
         self.context_gate_enabled = bool(gate.get("enabled", True))
         self.context_gate_ranges = {
@@ -1454,7 +1457,11 @@ class EdgeCalculator:
         return delta, f"fatigue {direction} pick (home {home_score:.0f}, away {away_score:.0f})"
 
     def _table_context_adjustment(self, row, side: str) -> Tuple[float, str]:
-        table = self._league_table(str(row['league'] or ""), str(row['kickoff'] or ""))
+        table = self._league_table(
+            str(row['league'] or ""), str(row['kickoff'] or ""),
+            str(row['match_id']) if 'match_id' in row.keys() else '',
+            (str(row['home_team']), str(row['away_team'])),
+        )
         home = table.get(str(row['home_team'] or ""))
         away = table.get(str(row['away_team'] or ""))
         if not home or not away or home["played"] < 6 or away["played"] < 6:
@@ -1635,66 +1642,11 @@ class EdgeCalculator:
     def _news_attack_hit(self, item: Dict) -> bool:
         return news_role(item) == "attack"
 
-    def _league_table(self, league: str, kickoff: str) -> Dict[str, Dict]:
-        cache_key = ("table", league, kickoff[:10])
+    def _league_table(self, league: str, kickoff: str, match_id: str = '', teams=()) -> Dict[str, Dict]:
+        cache_key = ("table", league, kickoff, match_id)
         if cache_key in self._context_cache:
             return self._context_cache[cache_key]
-
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
-        c = conn.cursor()
-        c.execute(
-            """
-            SELECT home_team, away_team, home_goals, away_goals
-            FROM matches
-            WHERE league = ?
-              AND status = 'completed'
-              AND home_goals IS NOT NULL
-              AND away_goals IS NOT NULL
-              AND kickoff < ?
-              AND kickoff >= date(?, '-365 day')
-            """,
-            (league, kickoff, kickoff[:10] or kickoff),
-        )
-        rows = [dict(row) for row in c.fetchall()]
-        conn.close()
-
-        table = {}
-        for item in rows:
-            for team in (item["home_team"], item["away_team"]):
-                table.setdefault(team, {"played": 0, "points": 0, "gf": 0, "ga": 0, "gd": 0, "ppg": 0.0, "rank": 99})
-            home = table[item["home_team"]]
-            away = table[item["away_team"]]
-            hg = int(item["home_goals"])
-            ag = int(item["away_goals"])
-            home["played"] += 1
-            away["played"] += 1
-            home["gf"] += hg
-            home["ga"] += ag
-            away["gf"] += ag
-            away["ga"] += hg
-            if hg > ag:
-                home["points"] += 3
-            elif ag > hg:
-                away["points"] += 3
-            else:
-                home["points"] += 1
-                away["points"] += 1
-
-        ranked = sorted(
-            table.items(),
-            key=lambda item: (
-                item[1]["points"],
-                item[1]["gf"] - item[1]["ga"],
-                item[1]["gf"],
-            ),
-            reverse=True,
-        )
-        for rank, (_, item) in enumerate(ranked, 1):
-            item["gd"] = item["gf"] - item["ga"]
-            item["ppg"] = item["points"] / item["played"] if item["played"] else 0.0
-            item["rank"] = rank
-
+        table = table_for_fixture(self.standings_path,match_id,league,kickoff,teams)
         self._context_cache[cache_key] = table
         return table
 

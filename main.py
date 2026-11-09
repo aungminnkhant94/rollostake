@@ -369,6 +369,7 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
         range_configs=range_configs,
         bookmaker=settings.get('default_bookmaker', 'polymarket'),
         context_gate=settings.get('context_gate'),
+        standings_path=settings.get('adjustment_layers', {}).get('standings_file'),
     )
     if use_ranges:
         picks = calc.generate_range_picks(requested_leagues[0] if requested_leagues else None)

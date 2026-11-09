@@ -22,6 +22,7 @@ from utils.match_resolver import parse_kickoff_utc
 from utils.match_history import reconcile_history
 from utils.player_news import news_role, enrich_news_positions
 from utils.context_reviews import context_review_issue
+from utils.league_standings import table_for_fixture
 
 
 DOMESTIC_LEAGUES = {"EPL", "L1", "Bundesliga", "SerieA", "LaLiga"}
@@ -139,6 +140,9 @@ class AdjustmentLayerEngine:
         self.manual_context_path = PROJECT_ROOT / str(
             config.get("manual_context_file", "data/team_context.json")
         )
+        self.standings_path = PROJECT_ROOT / str(
+            config.get("standings_file", "data/league_standings.json")
+        )
         self.extra_derbies = {
             tuple(sorted((str(pair[0]), str(pair[1]))))
             for pair in config.get("derby_pairs", [])
@@ -147,6 +151,7 @@ class AdjustmentLayerEngine:
         self._manual_context = self._load_manual_context()
         self._cache: Dict[Tuple, object] = {}
         self._current_match_key: Optional[Tuple[str, str, str]] = None
+        self._current_match_id = ""
 
     def apply(self, match: Dict, preds: Dict) -> Dict:
         """Return adjusted prediction dict with layer notes and audit rows."""
@@ -160,6 +165,7 @@ class AdjustmentLayerEngine:
         league = str(match.get("league") or "")
         kickoff = str(match.get("kickoff") or "")
         match_id = str(match.get("match_id") or "")
+        self._current_match_id = match_id
         kickoff_utc = parse_kickoff_utc(kickoff)
         self._current_match_key = (
             home,
@@ -449,7 +455,7 @@ class AdjustmentLayerEngine:
         table = self._league_table(league, kickoff)
         motivation_covered = all(
             bool(self._team_context(team).get("motivation"))
-            or bool(table.get(team) and int(table[team].get("played") or 0) >= 6)
+            or bool(table.get(team))
             for team in (home, away)
         )
         lambda_h *= home_mult
@@ -1108,46 +1114,13 @@ class AdjustmentLayerEngine:
         return result
 
     def _league_table(self, league: str, kickoff: str) -> Dict[str, Dict]:
-        key = ("league_table", league, kickoff[:10], self._current_match_key)
+        key = ("league_table", league, kickoff, self._current_match_id)
         if key in self._cache:
             return self._cache[key]  # type: ignore[return-value]
-        target = parse_kickoff_utc(kickoff)
-        rows = []
-        for row in self._history_rows(league):
-            if self._is_current_fixture_duplicate(row):
-                continue
-            row_time = row["_kickoff_utc"]
-            if target and row_time and row_time >= target:
-                continue
-            rows.append(dict(row))
-
-        table: Dict[str, Dict] = {}
-        for row in rows:
-            home, away = row["home_team"], row["away_team"]
-            table.setdefault(home, {"played": 0, "points": 0, "gf": 0, "ga": 0, "rank": 99})
-            table.setdefault(away, {"played": 0, "points": 0, "gf": 0, "ga": 0, "rank": 99})
-            hg, ag = int(row["home_goals"]), int(row["away_goals"])
-            table[home]["played"] += 1
-            table[away]["played"] += 1
-            table[home]["gf"] += hg
-            table[home]["ga"] += ag
-            table[away]["gf"] += ag
-            table[away]["ga"] += hg
-            if hg > ag:
-                table[home]["points"] += 3
-            elif ag > hg:
-                table[away]["points"] += 3
-            else:
-                table[home]["points"] += 1
-                table[away]["points"] += 1
-        ranked = sorted(
-            table.items(),
-            key=lambda item: (item[1]["points"], item[1]["gf"] - item[1]["ga"], item[1]["gf"]),
-            reverse=True,
+        table = table_for_fixture(
+            self.standings_path, self._current_match_id, league, kickoff,
+            self._current_match_key[:2] if self._current_match_key else (),
         )
-        for rank, (_, item) in enumerate(ranked, 1):
-            item["rank"] = rank
-            item["ppg"] = item["points"] / item["played"] if item["played"] else 0.0
         self._cache[key] = table
         return table
 

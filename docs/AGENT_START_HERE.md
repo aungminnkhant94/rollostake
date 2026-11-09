@@ -298,6 +298,10 @@ Passing tests do not prove live data freshness. Successful scraping does not
 prove match resolution or executable odds. A generated preview does not prove
 that a human or agent reviewed its football evidence.
 
+Reviewed publication and result import also maintain the isolated conservative
+probability paper comparison. See [PAPER_COMPARISON.md](PAPER_COMPARISON.md)
+for evidence, failures, coverage, costs and the four-week review checkpoint.
+
 ## 13. Git publication when explicitly authorized
 
 Git publication is a separate external action. The user must ask for it.

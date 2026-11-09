@@ -38,6 +38,10 @@ separate from match-total Under 1.5. Never use unsupported quarter lines in
 Asian handicaps, match totals, or team totals. Do not generate a risk-band pick
 if its live bank is below the flat stake.
 
+The weekly target is 8-10 Low Risk singles. Count Parley slips and legs
+separately. Complete the input review for the scoped forecast pool before
+reporting a shortfall; a small first preview is not a completed weekly run.
+
 Rollo's EPL knowledge is useful evidence. When he identifies attacking quality,
 lineup strength, tactical changes, or something he watched, compare it with the
 model and sourced team news. Use a strong contradiction as a review flag or
@@ -115,6 +119,11 @@ shrink the UEFA window to make an unresolved-match blocker disappear.
    league, and material context layers. State whether the evidence supports a
    rule change or retaining the current rules; do not force a change from a
    small sample.
+
+   Include `python scripts/paper_comparison.py pending` in the exact fixture
+   scope for external final-score verification. Import verified paper-only
+   match scores as well as official pick results; an elapsed result window
+   alone does not prove a match is final. See `docs/PAPER_COMPARISON.md`.
 
    ```powershell
    python scripts\import_match_results.py match_results.csv
@@ -200,8 +209,22 @@ shrink the UEFA window to make an unresolved-match blocker disappear.
 
 9. Fit the model and save the 14-layer context audit.
 
+   First refresh current standings using the explicit season identity of each
+   saved ESPN fixture. Review the dry-run counts before publishing the exact
+   snapshot. This writes `data/league_standings.json`, not the database/card:
+
+   ```powershell
+   python scripts\fetch_league_standings.py --from-date $UpcomingFrom --to-date $UpcomingTo --dry-run --report output\standings-review.json
+   python scripts\fetch_league_standings.py --from-date $UpcomingFrom --to-date $UpcomingTo --from-report output\standings-review.json
+   ```
+
+   Both lambda motivation and selection standings use this source-season
+   snapshot. Missing, wrong-fixture, stale (>6h), or after-kickoff snapshots
+   cannot fall back to a cumulative or 365-day league table.
+
    Before fitting, collect sourced, dated, fixture-specific manager and rotation
-   reviews for teams whose candidates may be included. For long club gaps,
+   reviews across the supported scoped forecast pool, including forecasts whose
+   current prices do not yet pass selection. For long club gaps,
    review international minutes/travel/return status. Follow
    `docs/CONTEXT_REVIEW_FORMAT.md`, validate the exact scope, then import:
 
@@ -344,6 +367,14 @@ do not delete them to make the new-card audit pass.
 - Team-total and match-total markets are never confused.
 
 ## Improvement Contract
+
+Reviewed publication automatically attempts the conservative probability paper
+comparison. Follow [PAPER_COMPARISON.md](docs/PAPER_COMPARISON.md) for snapshot
+evidence, optional reviewed book JSON, research failure warnings, automatic
+post-import reports and explicit cost scenarios. Report whether capture
+succeeded; zero captures means the prospective trial has not started. Include
+available weekly coverage and comparison results in the learning review. Four
+completed publication weeks request review and never authorize promotion.
 
 Improvement is not "the model changed" and is not "more picks." Each weekly
 cycle must show:

@@ -365,6 +365,14 @@ def import_results(path: str) -> dict:
                 continue
             update_results(match_id, "auto", home_goals, away_goals)
             imported += 1
+    if imported:
+        try:
+            from analysis.paper_comparison import refresh_report
+            report = refresh_report(db_path=DB_PATH)
+            if report:
+                print(f"Paper comparison: {report['status']}; {report['completed_weeks']} completed weeks")
+        except Exception as exc:
+            print(f"Paper report unavailable (settled results preserved): {exc}")
     return {"imported": imported, "skipped": skipped, "future_skipped": future_skipped}
 
 

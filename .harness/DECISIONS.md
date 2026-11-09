@@ -1,5 +1,24 @@
 # Decisions
 
+## 2026-10-17 — Current-season standings and weekly Low Risk count
+
+- Rollo clarified the weekly target as 8-10 Low Risk singles. Parley slips
+  and legs are counted separately. Preserve the ceiling of ten and all
+  probability, edge, training, context, bank and publication gates. Complete
+  the scoped input review before explaining any remaining shortfall.
+- Supersede the all-history motivation table and 365-day selection table.
+  Both now read the same sourced standings snapshot, tied to each fixture's
+  explicit ESPN season, competition, teams and kickoff. Missing, mismatched,
+  future-dated, after-kickoff or over-six-hour-old evidence supplies no numeric
+  table adjustment. Never fall back to rankings accumulated across seasons.
+- Collect and dry-run review `scripts/fetch_league_standings.py` before the
+  weekly fit. Preview fingerprints include the reader and snapshot, so an
+  input change invalidates approval. Early-season tables with fewer than six
+  games are reviewed NO_SIGNAL rather than fabricated motivation.
+- Regression cases reproduced the wrong historical bonus before the repair;
+  102 tests pass with the new reader and publication fingerprint coverage.
+  This establishes corrected input handling, not improved future hit rate.
+
 ## 2026-10-02 — Recover first, then exclude unsupported forecasts
 
 - Improvement #1 is authorized: retry failed/insufficient league fits once
@@ -116,3 +135,23 @@ Record durable project/architectural decisions here. Do not use this file as a c
 - Corrected the documented rebuild behavior: future pending picks can be
   replaced, settled and known already-started picks are preserved, and unknown
   kickoffs remain a documented implementation gap. No implementation was changed.
+
+## 2026-10-22 — Prospective conservative probability comparison
+
+- Rollo authorized implementation of the current / fixed half model-price /
+  damped rolling-form paper comparison. Existing official probabilities,
+  stakes, selection rules and pending obligations remain production inputs.
+- Capture at reviewed publication, in a frozen private runtime, using the
+  existing selectors. Archive hashes and a successful-publication receipt.
+  Optional capture failures warn/log; recheck live inputs and gates before
+  publishing. Missing evidence excludes affected damped fixtures.
+- Result reviews include the paper pending-fixture query and import only
+  independently verified finals, including paper-only matches. Reports pair
+  frozen forecasts, deduplicate exposure, separate risk bands/Parley and show
+  explicit coverage and missing costs. Four completed publication weeks mean
+  review, not promotion. Common production history, exposure and bank per
+  batch are controlled; this is not autonomous alternate-history replay.
+- `docs/PAPER_COMPARISON.md` is the operational reference. Snapshot data stay
+  local/ignored. No next-week workflow, refit, new picks, Git commit or push was
+  part of this implementation. Full validation: 121 tests, compilation,
+  skill/diff checks, and unchanged live data/settings/dashboard hashes.

@@ -30,17 +30,22 @@ def _input_fingerprint():
     root = Path(__file__).resolve().parents[1]
     for name in ['config/settings.json', 'analysis/edge_calculator.py',
                  'analysis/adjustment_layers.py', 'dashboard/generator.py',
+                 'analysis/paper_comparison.py', 'scripts/paper_comparison.py',
                  'scripts/rebuild_card.py', 'utils/player_news.py',
                  'utils/prediction_safety.py', 'utils/odds_quality.py',
                  'utils/forecast_history.py',
                  'utils/context_reviews.py',
+                 'utils/league_standings.py',
                  'models/dixon_coles.py', 'models/core.py', 'main.py']:
         digest.update((root / name).read_bytes())
     settings = load_settings()
     context_path = Path(settings.get('adjustment_layers', {}).get('manual_context_file', 'data/team_context.json'))
     if not context_path.is_absolute():
         context_path = root / context_path
-    for path in (context_path, root/'data/external_card_profile.json'):
+    standings_path = Path(settings.get('adjustment_layers', {}).get('standings_file', 'data/league_standings.json'))
+    if not standings_path.is_absolute():
+        standings_path = root / standings_path
+    for path in (context_path, root/'data/external_card_profile.json', standings_path):
         digest.update(str(path).encode())
         digest.update(path.read_bytes() if path.exists() else b'MISSING')
     return digest.hexdigest()
@@ -118,6 +123,7 @@ def draft_card(league: str = None):
         range_configs=EdgeCalculator.range_configs_from_settings(settings),
         bookmaker=settings.get("default_bookmaker", "polymarket"),
         context_gate=settings.get("context_gate"),
+        standings_path=settings.get('adjustment_layers', {}).get('standings_file'),
     )
     picks = calc.generate_range_picks(league=league)
     # Existing singles and parlays remain outstanding obligations. A refresh may
@@ -164,7 +170,7 @@ def draft_card(league: str = None):
     return json.loads(json.dumps(draft)), picks, calc
 
 
-def rebuild_card(league=None, reviewed=None):
+def rebuild_card(league=None, reviewed=None, paper_quote_evidence=None):
     if reviewed is None:
         raise ValueError('Create and audit --preview PATH, then use --publish-reviewed PATH')
     expected = json.loads(Path(reviewed).read_text(encoding='utf-8'))
@@ -173,10 +179,40 @@ def rebuild_card(league=None, reviewed=None):
         raise ValueError('Reviewed draft no longer matches inputs or selections; create a new preview')
     if draft['blockers']:
         raise ValueError('Publication blocked: ' + '; '.join(draft['blockers']))
+    paper_run = None
+    try:
+        from analysis.paper_comparison import capture_comparison
+        paper_run = capture_comparison(draft, db_path=DB_PATH, quote_evidence=paper_quote_evidence)
+    except Exception as exc:
+        # Optional research logging must never change the official publication decision.
+        print(f"Paper comparison unavailable (official workflow continues): {exc}")
+        try:
+            from analysis.paper_comparison import record_failure
+            record_failure(DB_PATH, 'capture', exc)
+        except Exception:
+            pass
+    if draft.get('singles') or draft.get('new_parleys'):
+        if draft['input_fingerprint'] != _input_fingerprint():
+            raise ValueError('Inputs changed during paper capture; create a new reviewed preview')
+        issues = _evidence_blockers(draft['singles'] + [leg for s in draft['new_parleys'] for leg in s['legs']], calc.bookmaker)
+        if issues:
+            raise ValueError('Publication blocked after paper capture: ' + '; '.join(issues))
     calc.save_range_picks(picks)
     dashboard = DashboardGenerator()
     saved = dashboard.save_parley_slips(draft['new_parleys'])
     dashboard.generate()
+    if paper_run is not None:
+        try:
+            from analysis.paper_comparison import mark_published
+            mark_published(paper_run, draft['input_fingerprint'])
+            print(f"Paper comparison frozen: {paper_run}")
+        except Exception as exc:
+            print(f"Paper publication receipt unavailable; report will exclude this run: {exc}")
+            try:
+                from analysis.paper_comparison import record_failure
+                record_failure(DB_PATH, 'publication-receipt', exc)
+            except Exception:
+                pass
     print(f"Published reviewed card: {len(picks)} singles, {len(saved)} new parley slips")
     return picks, calc
 
@@ -184,6 +220,7 @@ def rebuild_card(league=None, reviewed=None):
 def main():
     parser = argparse.ArgumentParser(description="Rebuild official card from saved predictions and odds")
     parser.add_argument("--league", default=None, help="Optional league filter")
+    parser.add_argument('--paper-quote-evidence', type=Path, help='Optional reviewed book/depth JSON to archive with the paper comparison')
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--preview', type=Path, help='Write a draft JSON without changing the database or dashboard')
     mode.add_argument('--publish-reviewed', type=Path, help='Publish the exact audited preview if inputs still match and no blockers remain')
@@ -197,7 +234,7 @@ def main():
         for blocker in draft['blockers']:
             print('BLOCKED ' + blocker)
     else:
-        picks, calc = rebuild_card(league=args.league, reviewed=args.publish_reviewed)
+        picks, calc = rebuild_card(league=args.league, reviewed=args.publish_reviewed, paper_quote_evidence=args.paper_quote_evidence)
     blocked_matches = {item["match_id"] for item in calc.context_blocks}
     for item in calc.production_blocks:
         print(f"SKIPPED {item['match_id']} | {item['selection']} | {item['reason']}")

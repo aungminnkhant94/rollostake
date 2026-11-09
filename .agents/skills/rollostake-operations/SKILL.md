@@ -19,7 +19,10 @@ completed week's results and excludes coming-week picks. It is a limited
 operation, even when few picks remain pending.
 
 1. Verify final scores from current external sources and settle only eligible
-   completed singles and Parlays. Preserve future and still-live records.
+   completed singles and Parlays. Include `python scripts/paper_comparison.py pending`
+   in the exact result-verification scope so paper-only forecast matches also
+   receive verified scores through the scoped importer. An elapsed result
+   window is not final-status evidence. Preserve future and still-live records.
 2. Report Low Risk, High Risk, and Parley separately: wins, losses, pushes,
    hit rate, amount staked, P&L, ROI, live bank, and pending count.
 3. Analyze meaningful splits by market, selection and line, odds bucket,
@@ -64,6 +67,11 @@ git status -sb
 ```
 
 2. Import/settle completed results only.
+
+Include `python scripts/paper_comparison.py pending` in the current exact
+fixture scope before external final-score verification and the scoped CSV
+import. This includes paper-only forecast matches; future and still-live
+fixtures remain pending. See `docs/PAPER_COMPARISON.md` for the contract.
 
 ```powershell
 python scripts\import_match_results.py match_results.csv

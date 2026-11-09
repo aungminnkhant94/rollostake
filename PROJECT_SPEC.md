@@ -1,9 +1,10 @@
 # RolloStake Project Specification
 
-**Version:** 0.5
+**Version:** 0.6
 **Status:** Evidence-based implementation contract
 **Baseline date:** 2026-09-03
 **Implementation update:** 2026-09-11 — automated UEFA context import and audited weekly publication
+**Paper comparison update:** 2026-10-22 — isolated prospective probability challengers
 **Documentation audit:** 2026-09-17 — executable-odds safeguards, guarded
 settlement/void behavior, agent runbook, and date-scoped weekly commands
 **Implementation update:** 2026-10-02 — bounded fit recovery, persisted model
@@ -319,6 +320,17 @@ Expected-goal lambdas pass through, in order:
 The configured lambda interval is `[0.30, 5.00]` and the configured
 Dixon-Coles correlation parameter is `rho = -0.13`.
 
+Current standings are a sourced snapshot in `data/league_standings.json`.
+`scripts/fetch_league_standings.py` verifies each scoped fixture's competition,
+teams and explicit ESPN season before collecting that season's table. Both
+automatic motivation and selection standings read the same table. The source
+must be no older than six hours, observed before the fixture, and attached to
+that exact saved kickoff and source season. Missing evidence produces no
+automatic standings adjustment; all-history and rolling-year rankings are
+not substitutes. A fresh table before six matches have been played is valid
+`NO_SIGNAL` evidence for the existing six-match motivation rule. The table
+artifact and reader are included in the reviewed-publication fingerprint.
+
 Each audit row must use one of these evidence states:
 
 - `ACTIVE` — evidence caused an adjustment;
@@ -370,6 +382,12 @@ The active configuration uses flat staking and two independent risk bands:
 | Minimum edge | 10% | 10% |
 | Minimum model probability | none beyond other gates | 55% |
 | Maximum picks | 8 | 10 |
+
+The operating target is 8-10 Low Risk singles per weekly card, with Parleys
+counted separately. Ten remains the ceiling, and quality gates remain required.
+Complete the scoped input audit before reporting fewer than eight; a preview
+with no context-blocked candidates does not certify the underlying forecast
+pool, because price/quality filters can run before its context gate.
 | Maximum per match | 1 | 1 |
 | Maximum exposure family per match | 1 | 1 |
 | Market caps | 1X2: 4, AH: 4, OU: 2 | 1X2: 2, AH: 4 |
@@ -698,6 +716,28 @@ unweighted vector likelihood is regression-checked against production,
 including probability flooring. It cannot replay missing historical context,
 quote executable odds/closing prices or establish card ROI; its variants are
 never imported by the production pipeline.
+
+### 13.1 Prospective conservative probability comparison
+
+Reviewed card publication also attempts an isolated paper capture implemented
+by `analysis/paper_comparison.py`. It freezes the current input DB, analytical
+settings without credentials, Python sources, context and reviewed draft;
+hashes the snapshot; and compares current production, a fixed 50/50 calibrated
+model/price benchmark, and half-strength rolling-form movement with all later
+layers rerun. The existing selectors and gates run on private copies. Official
+probabilities, picks, stakes and settings are unchanged. A reproduction failure
+excludes the affected damped fixture. Optional research failures warn and log;
+official publication still requires fresh, unchanged inputs and all gates.
+
+Only successful reviewed publication receives a capture receipt. The result
+importer refreshes a separate paper report from exact verified completed DB
+matches. It preserves first frozen forecasts, deduplicates exposure across
+refreshes, separates bands and Parley, compares paired probability records,
+and reports records, gross returns, drawdown, losing runs, calibration and
+coverage. Net returns require explicit per-decision costs. Four completed
+publication weeks trigger review, never automatic promotion. Comparisons hold
+production history/exposure/banks fixed per batch; they are not autonomous
+counterfactual histories. Full operational contract: `docs/PAPER_COMPARISON.md`.
 
 ## 14. Known gaps and limitations
 
