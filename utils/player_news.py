@@ -39,7 +39,8 @@ def reconcile_news(items):
     confidence = {'high': 3, 'medium': 2, 'low': 1}
     def rank(item):
         return (news_time(item), confidence.get(item.get('confidence'), 0),
-                str(item.get('source') or ''))
+                str(item.get('source') or ''), str(item.get('status') or ''),
+                str(item.get('reason') or ''))
     for item in items:
         key = player_key(item.get('team'), item.get('player'))
         if not key[1]:

@@ -34,9 +34,7 @@ TEAM_NAME_MAP = {
     "Ath Bilbao": "Ath Bilbao",
     "Athletic Bilbao": "Ath Bilbao",
     "Athletic Club": "Ath Bilbao",
-    "Real Betis Balompié": "Betis",
     "Real Betis": "Betis",
-    "Real Sociedad de Fútbol": "Sociedad",
     "Real Sociedad": "Sociedad",
     "Rayo Vallecano de Madrid": "Vallecano",
     "Rayo Vallecano": "Vallecano",
@@ -48,9 +46,7 @@ TEAM_NAME_MAP = {
     "Real Betis Balompie": "Betis",
     "Real Sociedad de Futbol": "Sociedad",
     "Levante UD": "Levante",
-    "RC Deportivo A Coruña": "La Coruna",
     "RC Deportivo A Coruna": "La Coruna",
-    "Deportivo La Coruña": "La Coruna",
     "Deportivo La Coruna": "La Coruna",
     "Deportivo": "La Coruna",
     "CA Osasuna": "Osasuna",
@@ -113,7 +109,7 @@ TEAM_NAME_MAP = {
     "BV Borussia 09 Dortmund": "Dortmund",
     "FC Bayern Munchen": "Bayern Munich",
     "FC Bayern Munich": "Bayern Munich",
-    "FC Bayern München": "Bayern Munich",
+    "Bayern Munchen": "Bayern Munich",
     "Bayer 04 Leverkusen": "Leverkusen",
     "Bayer Leverkusen": "Leverkusen",
     "Eintracht Frankfurt": "Ein Frankfurt",
@@ -123,10 +119,12 @@ TEAM_NAME_MAP = {
     "Heidenheim 1846": "Heidenheim",
     "1. FC Union Berlin": "Union Berlin",
     "FC St. Pauli 1910": "St Pauli",
+    "FC St. Pauli": "St Pauli",
     "St. Pauli": "St Pauli",
     "Borussia M'gladbach": "M'gladbach",
     "Borussia Monchengladbach": "M'gladbach",
-    "Borussia Mönchengladbach": "M'gladbach",
+    "Monchengladbach": "M'gladbach",
+    "Gladbach": "M'gladbach",
     "Borussia M.": "M'gladbach",
     "M'gladbach": "M'gladbach",
     "1. FSV Mainz 05": "Mainz",
@@ -165,10 +163,7 @@ TEAM_NAME_MAP = {
     "Spurs": "Tottenham",
     
     # Handle reverse mapping (if data has full names but fixtures use short)
-    "Atletico Madrid": "Atletico Madrid",
-    "Athletic Bilbao": "Ath Bilbao",
     "Rayo": "Vallecano",
-    "Rayo Vallecano": "Vallecano",
     "Girona": "Girona",
     "Sevilla": "Sevilla",
     "Valencia": "Valencia",
@@ -183,7 +178,6 @@ TEAM_NAME_MAP = {
     "Inter Milan": "Inter Milan",
     "Milan": "AC Milan",
     "AC Milan": "AC Milan",
-    "Borussia Dortmund": "Dortmund",
     "Bayern Munich": "Bayern Munich",
     "Paris": "Paris FC",
     "Metz": "Metz",
@@ -193,6 +187,7 @@ TEAM_NAME_MAP = {
 
 # Reverse lookup for fixtures -> historical matching
 REVERSE_MAP = {v: k for k, v in TEAM_NAME_MAP.items() if k != v}
+_CANONICAL_LOWER = {v.lower(): v for v in TEAM_NAME_MAP.values()}
 
 
 def normalize_team_name(name: str) -> str:
@@ -216,13 +211,17 @@ def normalize_team_name(name: str) -> str:
     if name.endswith(" FC") and name[:-3] in TEAM_NAME_MAP:
         return TEAM_NAME_MAP[name[:-3]]
     
-    # Check case-insensitive
+    # Check case-insensitive (aliases and canonical names)
     lower_name = name.lower()
     for original, canonical in TEAM_NAME_MAP.items():
         if original.lower() == lower_name:
             return canonical
-        if name.endswith(" FC") and original.lower() == name[:-3].lower():
+        if lower_name.endswith(" fc") and original.lower() == lower_name[:-3]:
             return canonical
+    if lower_name in _CANONICAL_LOWER:
+        return _CANONICAL_LOWER[lower_name]
+    if lower_name.endswith(" fc") and lower_name[:-3] in _CANONICAL_LOWER and lower_name != "paris fc":
+        return _CANONICAL_LOWER[lower_name[:-3]]
 
     # football-data.org often appends legal suffixes that football-data.co.uk
     # historical data omits. Keep true club names like Paris FC intact.

@@ -13,18 +13,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from models.core import init_db
 from models.dixon_coles import DixonColesModel, MatchResult, save_prediction, invalidate_predictions
-from scrapers.historical_loader import HistoricalDataLoader, get_historical_matches
-from scrapers.stake_scraper import fetch_all_leagues
+from scrapers.historical_loader import HistoricalDataLoader
 from analysis.adjustment_layers import AdjustmentLayerEngine, save_prediction_layers
-from analysis.edge_calculator import EdgeCalculator
-from analysis.fatigue import FatigueAnalyzer, save_fatigue_analysis
-from dashboard.generator import DashboardGenerator
 from scripts.import_match_results import update_results
-from tests.backtest import Backtester
 from config.paths import DB_PATH
 from config.settings import load_settings
 from utils.match_history import reconcile_history
-from utils.match_resolver import parse_kickoff_utc
+from utils.match_resolver import format_kickoff_local, kickoff_result_window_elapsed, parse_kickoff_utc
 from utils.prediction_safety import MIN_TRAINING_MATCHES, prediction_issue
 
 
@@ -204,15 +199,9 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
         else:
             print(f"  {league}: recovery exhausted; skipping this league, continuing the others")
     
-    # Step 4: Scrape odds
+    # Step 4: Live odds collection runs through scripts/scrape_polymarket_full.py
     if not skip_scrape:
-        print("\n[4/8] Scraping odds from Stake.com...")
-        try:
-            odds = fetch_all_leagues(configured_leagues)
-            print(f"Scraped {len(odds)} odds entries")
-        except Exception as e:
-            print(f"Scraping failed: {e}")
-            print("Using existing prices, subject to the publication freshness checks")
+        print("\n[4/8] Built-in Stake.com scraping was removed; refresh odds via scripts/scrape_polymarket_full.py.")
     else:
         print("\n[4/8] Skipping scrape (using existing data)")
     
@@ -246,102 +235,13 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
     print(f"Generated predictions for {generated_count} matches; excluded {len(excluded)} unsupported fixtures")
     print(f"  14-layer adjustments recorded: {layer_active_count} active layer hits")
 
-    if predictions_only:
-        print("Predictions saved for review; card publication is a separate step.")
-        return []
-
-    # Step 6: Analyze upcoming matches (already loaded in step 2b)
-    print("\n[6/8] Analyzing upcoming matches...")
-    print(f"  {len(upcoming)} matches scheduled")
-    
-    # Step 6: Fatigue analysis
-    if use_fatigue:
-        print("\n[6/8] Running fatigue analysis...")
-        fatigue = FatigueAnalyzer()
-        
-        for match in upcoming:
-            analysis = fatigue.analyze_matchup(
-                match['home_team'], 
-                match['away_team'],
-                match['kickoff'][:10]
-            )
-            save_fatigue_analysis(match['match_id'], analysis)
-            
-            if analysis['fatigue_advantage'] != 'even':
-                print(f"  {match['home_team']} vs {match['away_team']}: {analysis['fatigue_advantage_desc']} (diff: {analysis['fatigue_diff']:+.1f})")
-    else:
-        print("\n[6/8] Skipping fatigue analysis")
-    
-    # Step 7b: Apply team news adjustments (if any exist)
-    print("\n[7b/8] Checking team news adjustments...")
-    from analysis.team_news import TeamNewsAdjuster
-    adjuster = TeamNewsAdjuster()
-    
-    # Load any saved adjustments from previous runs
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute('PRAGMA table_info(predictions)')
-    columns = [col[1] for col in c.fetchall()]
-    conn.close()
-    
-    if 'adj_prob_home' in columns:
-        print("  Adjusted predictions available (run scripts/team_news_cli.py to add)")
-    else:
-        print("  No adjustments applied yet")
-    
-    # Step 8: Calculate edges and picks
-    staking_mode = settings.get('staking_mode', 'kelly')
-    use_ranges = bool(settings.get('use_ranges', False))
-    print(f"\n[8/8] Calculating edges and generating picks ({staking_mode}, ranges={use_ranges})...")
-    range_configs = EdgeCalculator.range_configs_from_settings(settings)
-    calc = EdgeCalculator(
-        bankroll=float(settings.get('bankroll', 1000.0)),
-        staking_mode=staking_mode,
-        flat_stake=float(settings.get('flat_stake', 200.0)),
-        use_ranges=use_ranges,
-        range_configs=range_configs,
-        bookmaker=settings.get('default_bookmaker', 'polymarket'),
-        context_gate=settings.get('context_gate'),
-        standings_path=settings.get('adjustment_layers', {}).get('standings_file'),
-    )
-    if use_ranges:
-        picks = calc.generate_range_picks(requested_leagues[0] if requested_leagues else None)
-        saved_picks = calc.save_range_picks(picks)
-    else:
-        picks = calc.generate_picks(requested_leagues[0] if requested_leagues else None, min_edge=float(settings.get('min_edge', 0.05)))
-        saved_picks = calc.save_picks(
-            picks,
-            max_picks=int(settings.get('max_picks', 12)),
-            scale_to_bankroll=staking_mode != 'flat',
+    if not predictions_only:
+        raise ValueError(
+            "Unreviewed card publication from main.py is disabled; "
+            "use scripts/rebuild_card.py --preview PATH and --publish-reviewed PATH."
         )
-    
-    # Count by quality
-    strong = sum(1 for p in saved_picks if p.quality == 'STRONG')
-    keep = sum(1 for p in saved_picks if p.quality == 'KEEP')
-    caution = sum(1 for p in saved_picks if p.quality == 'CAUTION')
-    total_stake = sum(p.stake for p in saved_picks)
-    high_risk = sum(1 for p in saved_picks if p.range_code == 'C')
-    low_risk = sum(1 for p in saved_picks if p.range_code == 'D')
-    
-    print(f"Generated {len(saved_picks)} picks:")
-    print(f"  STRONG: {strong}")
-    print(f"  KEEP: {keep}")
-    print(f"  CAUTION: {caution}")
-    print(f"  High Risk: {high_risk}")
-    print(f"  Low Risk: {low_risk}")
-    print(f"  Total stake: ${total_stake:.0f}")
-    
-    # Generate dashboard
-    print("\n" + "=" * 60)
-    gen = DashboardGenerator()
-    dashboard_path = gen.generate()
-    
-    print("\nPipeline complete!")
-    print(f"Dashboard: file://{dashboard_path}")
-    print(f"\nRun backtest: python3 tests/backtest.py")
-    print(f"View dashboard: python3 -m http.server 8080 --directory {os.path.dirname(dashboard_path)}")
-    
-    return picks
+    print("Predictions saved for review; card publication is a separate step.")
+    return []
 
 def get_upcoming_matches():
     """Get upcoming matches from database."""
@@ -370,8 +270,8 @@ def get_upcoming_matches():
     conn.close()
     return matches
 
-def settle_pick(pick_id, result):
-    """Settle one pick and calculate pick-level P&L."""
+def settle_pick(pick_id, result, allow_future=False):
+    """Settle one pick after checking void immutability and the 105-min window."""
     import sqlite3
 
     result = result.lower()
@@ -380,13 +280,31 @@ def settle_pick(pick_id, result):
 
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute('SELECT match_id, odds, stake, range_code, quality FROM picks WHERE id = ?', (pick_id,))
+    c.execute(
+        '''
+        SELECT p.match_id, p.odds, p.stake, p.range_code, p.quality, p.status, m.kickoff
+        FROM picks p
+        LEFT JOIN matches m ON m.match_id = p.match_id
+        WHERE p.id = ?
+        ''',
+        (pick_id,),
+    )
     row = c.fetchone()
     if not row:
         conn.close()
         raise ValueError(f"No pick found with id {pick_id}")
 
-    match_id, odds, stake, range_code, quality = row
+    match_id, odds, stake, range_code, quality, current_status, kickoff = row
+    if current_status == 'void':
+        conn.close()
+        raise ValueError(f"Refusing to modify voided pick {pick_id}")
+    if result in {'win', 'loss', 'push'} and not allow_future:
+        if not kickoff or not kickoff_result_window_elapsed(kickoff):
+            conn.close()
+            local_kickoff = format_kickoff_local(kickoff) if kickoff else "unknown"
+            raise ValueError(
+                f"Refusing to settle pick {pick_id}: final-result window has not passed in Macau time ({local_kickoff})"
+            )
     if result == 'win':
         pnl = stake * (odds - 1)
         payout = stake + pnl
@@ -437,21 +355,12 @@ if __name__ == '__main__':
     parser.add_argument('--leagues', nargs='+', help='Leagues to process')
     parser.add_argument('--no-fatigue', action='store_true', help='Skip fatigue analysis')
     parser.add_argument('--predictions-only', action='store_true', default=True, help='Save fitted predictions for review (default); publish separately with rebuild_card.py')
-    parser.add_argument('--backtest', action='store_true', help='Run backtest only')
     parser.add_argument('--update-result', nargs=4, metavar=('MATCH_ID', 'RESULT', 'HG', 'AG'), help='Update match result')
     parser.add_argument('--settle-pick', nargs=2, metavar=('PICK_ID', 'RESULT'), help='Settle one pick: win, loss, push, or pending')
     
     args = parser.parse_args()
     
-    if args.backtest:
-        backtester = Backtester(bankroll=10000.0, stake=200.0)
-        results = backtester.run_backtest(
-            train_size=20,
-            test_size=15,
-            min_edge=0.05
-        )
-        backtester.print_report(results)
-    elif args.update_result:
+    if args.update_result:
         match_id, result, hg, ag = args.update_result
         update_results(match_id, result, int(hg), int(ag))
     elif args.settle_pick:

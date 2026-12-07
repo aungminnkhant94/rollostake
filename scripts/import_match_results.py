@@ -13,6 +13,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.paths import DB_PATH
 from models.core import init_db
 from utils.match_resolver import format_kickoff_local, kickoff_result_window_elapsed, parse_kickoff_utc, resolve_match_id
+from utils.prediction_safety import selection_issue
+from utils.team_normalizer import normalize_team_name
+
+
+_SUFFIX_RE = re.compile(
+    r"\s+(?:Win|DNB|AH\s*[+-]?\d+(?:\.\d+)?|(?:Over|Under|O|U)\s*\d+(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)\s*$",
+    re.IGNORECASE,
+)
 
 
 def _decision(win: bool, loss: bool):
@@ -23,34 +31,76 @@ def _decision(win: bool, loss: bool):
     return "push"
 
 
+def _team_match_score(selection: str, team_name: str, side_alias: str) -> tuple[int, int]:
+    """Rank boundary-aware team matches; raw team names beat alias/Home/Away."""
+    sel = str(selection or "").strip()
+    raw = str(team_name or "").strip()
+    best = (0, 0)
+    if raw:
+        match = re.search(rf"(?<!\w){re.escape(raw)}(?!\w)", sel, re.IGNORECASE)
+        if match:
+            best = max(best, (3, len(raw)))
+        norm_team = normalize_team_name(raw)
+        prefix = _SUFFIX_RE.sub("", sel).strip()
+        if prefix and norm_team and normalize_team_name(prefix).lower() == norm_team.lower():
+            best = max(best, (2, len(norm_team)))
+    alias_match = re.search(rf"(?<!\w){re.escape(side_alias)}(?!\w)", sel, re.IGNORECASE)
+    if alias_match:
+        best = max(best, (1, len(side_alias)))
+    return best
+
+
+def _match_team_side(selection: str, home_team: str, away_team: str):
+    """Resolve whether selection refers to 'home' or 'away'; None if ambiguous."""
+    home_score = _team_match_score(selection, home_team, "Home")
+    away_score = _team_match_score(selection, away_team, "Away")
+    if home_score == away_score:
+        return None
+    if home_score[0] == 3 and away_score[0] == 3:
+        if home_score[1] == away_score[1]:
+            return None
+        return "home" if home_score[1] > away_score[1] else "away"
+    return "home" if home_score > away_score else "away"
+
+
 def _settle_selection(selection, market, home_team, away_team, home_goals, away_goals):
+    selection = str(selection or "").strip()
+    market_code = str(market or "").upper()
     total_goals = home_goals + away_goals
 
-    if market == "1X2":
-        if selection == "Draw":
-            return "win" if home_goals == away_goals else "loss"
-        if home_team in selection:
-            return "win" if home_goals > away_goals else "loss"
-        if away_team in selection:
-            return "win" if away_goals > home_goals else "loss"
+    if market_code in {"OU", "TT", "AH"} and selection_issue(market_code, selection):
+        return None
 
-    if "DNB" in selection:
+    if market_code == "1X2":
+        if selection.lower() == "draw":
+            return "win" if home_goals == away_goals else "loss"
+        side = _match_team_side(selection, home_team, away_team)
+        if side == "home":
+            return "win" if home_goals > away_goals else "loss"
+        if side == "away":
+            return "win" if away_goals > home_goals else "loss"
+        return None
+
+    if re.search(r"\bDNB\s*$", selection, re.IGNORECASE):
+        side = _match_team_side(selection, home_team, away_team)
+        if side is None:
+            return None
         if home_goals == away_goals:
             return "push"
-        if home_team in selection:
+        if side == "home":
             return "win" if home_goals > away_goals else "loss"
-        if away_team in selection:
-            return "win" if away_goals > home_goals else "loss"
+        return "win" if away_goals > home_goals else "loss"
 
-    if market == "BTTS":
+    if market_code == "BTTS":
         both_scored = home_goals > 0 and away_goals > 0
         if "BTTS Yes" in selection:
             return "win" if both_scored else "loss"
         if "BTTS No" in selection:
             return "loss" if both_scored else "win"
+        return None
 
-    if market == "OU":
-        match = re.search(r"\b(Over|Under)\s+(\d+(?:\.\d+)?)\b", selection, re.IGNORECASE)
+    if market_code == "OU":
+        match = re.search(r"\b(Over|Under)\s+(\d+(?:\.\d+)?)\s*$", selection, re.IGNORECASE)
         if match:
             direction = match.group(1).lower()
             line = float(match.group(2))
@@ -58,12 +108,13 @@ def _settle_selection(selection, market, home_team, away_team, home_goals, away_
                 return _decision(total_goals > line, total_goals < line)
             return _decision(total_goals < line, total_goals > line)
 
-    if market == "TT":
-        match = re.search(r"\b(O|U|Over|Under)\s*(\d+(?:\.\d+)?)\b", selection, re.IGNORECASE)
+    if market_code == "TT":
+        match = re.search(r"\b(O|U|Over|Under)\s*(\d+(?:\.\d+)?)\s*$", selection, re.IGNORECASE)
         if match:
-            if home_team in selection:
+            side = _match_team_side(selection, home_team, away_team)
+            if side == "home":
                 team_goals = home_goals
-            elif away_team in selection:
+            elif side == "away":
                 team_goals = away_goals
             else:
                 return None
@@ -73,13 +124,14 @@ def _settle_selection(selection, market, home_team, away_team, home_goals, away_
                 return _decision(team_goals > line, team_goals < line)
             return _decision(team_goals < line, team_goals > line)
 
-    if market == "AH":
+    if market_code == "AH":
         match = re.search(r"(?:\bAH\s*)?([+-]?\d+(?:\.\d+)?)\s*$", selection, re.IGNORECASE)
         if match:
             handicap = float(match.group(1))
-            if home_team in selection:
+            side = _match_team_side(selection, home_team, away_team)
+            if side == "home":
                 margin = home_goals + handicap - away_goals
-            elif away_team in selection:
+            elif side == "away":
                 margin = away_goals + handicap - home_goals
             else:
                 return None

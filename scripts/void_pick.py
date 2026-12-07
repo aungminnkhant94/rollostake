@@ -10,8 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.paths import DB_PATH
 
 
-def void_pick(pick_id: int, reason: str, db_path=DB_PATH) -> bool:
+def void_pick(pick_id: int, reason: str, db_path=None) -> bool:
     """Void one pick and remove its settled-performance row atomically."""
+    if db_path is None:
+        db_path = DB_PATH
     reason = str(reason or "").strip()
     if not reason:
         raise ValueError("A non-empty void reason is required")
