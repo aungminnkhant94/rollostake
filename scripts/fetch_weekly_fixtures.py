@@ -149,17 +149,24 @@ def _stale_existing_fixtures(start_date: str, end_date: str, leagues: list[str])
 
 
 def fetch_fixtures(leagues: list[str], start_date: str, end_date: str, timezone_name: str) -> list[dict]:
-    fixtures = []
-    date_range = f"{start_date.replace('-', '')}-{end_date.replace('-', '')}"
+    fixtures_by_id = {}
+    start = _date(start_date)
+    end = _date(end_date)
+    date_tokens = [
+        (start + timedelta(days=offset)).strftime("%Y%m%d")
+        for offset in range((end - start).days + 1)
+    ]
     for league in leagues:
         espn_league = LEAGUE_CODES[league]
-        query = urlencode({"dates": date_range})
-        url = f"{API_BASE}/{espn_league}/scoreboard?{query}"
-        data = _request_json(url)
-        for match in data.get("events", []):
-            fixture = _fixture_from_match(match, league, timezone_name)
-            if fixture and start_date <= fixture["kickoff"][:10] <= end_date:
-                fixtures.append(fixture)
+        for date_token in date_tokens:
+            query = urlencode({"dates": date_token})
+            url = f"{API_BASE}/{espn_league}/scoreboard?{query}"
+            data = _request_json(url)
+            for match in data.get("events", []):
+                fixture = _fixture_from_match(match, league, timezone_name)
+                if fixture and start_date <= fixture["kickoff"][:10] <= end_date:
+                    fixtures_by_id[fixture["match_id"]] = fixture
+    fixtures = list(fixtures_by_id.values())
     fixtures.sort(key=lambda item: (item["kickoff"], item["league"], item["home_team"]))
     return fixtures
 

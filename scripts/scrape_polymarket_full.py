@@ -40,7 +40,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.paths import DB_PATH
 from models.core import init_db
 from utils.match_resolver import resolve_match_id
+from utils.odds_quality import executable_binary_prices, find_incoherent_selections
 from utils.team_normalizer import normalize_team_name
+from utils.prediction_safety import supported_line
 
 
 TEAM_ALIASES = {
@@ -314,6 +316,9 @@ def decode_json_text(value: str) -> str:
 
 
 def line_from_text(value: str):
+    # A split representation cannot be silently shortened to its first number.
+    if re.search(r"\d(?:\.\d+)?\s*[/,]\s*[+-]?\d", value or ""):
+        return None
     match = re.search(r"\(([+-]?\d+(?:\.\d+)?)\)", value or "")
     if match:
         return float(match.group(1))
@@ -376,6 +381,24 @@ def convert_all_markets(match_id: str, objects: list[dict], include_extra_market
         if not prices:
             continue
 
+        official_binary_types = {
+            "moneyline", "totals", "both_teams_to_score", "soccer_team_totals",
+            "spreads",
+        }
+        extra_binary_types = {
+            "soccer_halftime_result", "total_corners", "soccer_exact_score",
+            "soccer_anytime_goalscorer",
+        }
+        needs_executable_quote = market_type in official_binary_types or (
+            include_extra_markets and market_type in extra_binary_types
+        )
+        if needs_executable_quote:
+            executable_prices = executable_binary_prices(obj)
+            if executable_prices is None:
+                bad_rows += 2
+                continue
+            prices = executable_prices
+
         if market_type == "moneyline":
             if title.startswith("Draw"):
                 add_price(rows, match_id, "1X2", "Draw", prices[0])
@@ -385,6 +408,9 @@ def convert_all_markets(match_id: str, objects: list[dict], include_extra_market
         elif market_type == "totals":
             line = line_from_text(title)
             if line is not None and len(prices) >= 2:
+                if not supported_line(line):
+                    unsupported += 1
+                    continue
                 add_price(rows, match_id, "OU", f"Over {line:g}", prices[0])
                 add_price(rows, match_id, "OU", f"Under {line:g}", prices[1])
 
@@ -397,13 +423,16 @@ def convert_all_markets(match_id: str, objects: list[dict], include_extra_market
             parsed = team_total_from_title(title)
             if parsed is not None and len(prices) >= 2:
                 team, line = parsed
+                if not supported_line(line):
+                    unsupported += 1
+                    continue
                 add_price(rows, match_id, "TT", f"{team} O{line:g}", prices[0])
                 add_price(rows, match_id, "TT", f"{team} U{line:g}", prices[1])
 
         elif market_type == "spreads":
             line = line_from_text(title)
             if line is not None and len(outcomes) >= 2 and len(prices) >= 2:
-                if is_quarter_handicap(line):
+                if not supported_line(line):
                     unsupported += 1
                     continue
                 first_team = local_team(outcomes[0])
@@ -448,6 +477,12 @@ def convert_all_markets(match_id: str, objects: list[dict], include_extra_market
                 add_price(rows, match_id, "GOALSCORER", f"{player} Anytime", prices[0])
         elif market_type:
             unsupported += 1
+
+    incoherent = find_incoherent_selections(rows)
+    if incoherent:
+        before = len(rows)
+        rows = [row for row in rows if (row["market"], row["selection"]) not in incoherent]
+        bad_rows += before - len(rows)
 
     for row in rows:
         if row["market"] not in MODEL_MARKETS and not include_extra_markets:
@@ -660,7 +695,8 @@ def main():
     print(f"Saved: {summary['saved']}, Skipped: {summary['skipped']}")
     print(
         f"Resolved validation: unresolved_matches={unresolved_matches}, "
-        f"created_fixtures={created_fixtures}, unsupported_markets={unsupported_markets}, bad_rows={bad_rows}"
+        f"created_fixtures={created_fixtures}, unsupported_markets={unsupported_markets}, "
+        f"rejected_rows={bad_rows}"
     )
     print(f"Coverage validation: missing_more_market_events={missing_more_market_events}")
 

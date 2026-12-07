@@ -6,90 +6,87 @@ Runs the full pipeline: load history â†’ fit model â†’ scrape odds â�
 
 import sys
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from models.core import init_db
-from models.dixon_coles import DixonColesModel, MatchResult, save_prediction
+from models.dixon_coles import DixonColesModel, MatchResult, save_prediction, invalidate_predictions
 from scrapers.historical_loader import HistoricalDataLoader, get_historical_matches
 from scrapers.stake_scraper import fetch_all_leagues
 from analysis.adjustment_layers import AdjustmentLayerEngine, save_prediction_layers
 from analysis.edge_calculator import EdgeCalculator
 from analysis.fatigue import FatigueAnalyzer, save_fatigue_analysis
 from dashboard.generator import DashboardGenerator
+from scripts.import_match_results import update_results
 from tests.backtest import Backtester
 from config.paths import DB_PATH
 from config.settings import load_settings
 from utils.match_history import reconcile_history
+from utils.match_resolver import parse_kickoff_utc
+from utils.prediction_safety import MIN_TRAINING_MATCHES, prediction_issue
 
 
-def _decision_from_probs(win_condition: bool, loss_condition: bool) -> str:
-    if win_condition:
-        return 'win'
-    if loss_condition:
-        return 'loss'
-    return 'push'
+def _league_training_matches(historical, league_teams, league):
+    """Build one league's fit set without feeder, cup, or UEFA contamination."""
+    matches = []
+    for item in historical:
+        if (
+            item.get('league') == league
+            and item.get('home_team') in league_teams
+            and item.get('away_team') in league_teams
+            and item.get('home_goals') is not None
+            and item.get('away_goals') is not None
+        ):
+            matches.append(MatchResult(
+                home_team=item['home_team'],
+                away_team=item['away_team'],
+                home_goals=item['home_goals'],
+                away_goals=item['away_goals'],
+                date=item.get('date', '2025-01-01'),
+                league=league,
+            ))
+    return matches
 
 
-def _settle_selection(selection, market, home_team, away_team, home_goals, away_goals):
-    """Return win/loss/push for a pick from the final score."""
-    import re
+def _prediction_window(upcoming, days_ahead, now_utc=None):
+    """Keep only future fixtures inside the configured production horizon."""
+    now_utc = now_utc or datetime.now(timezone.utc)
+    cutoff = now_utc + timedelta(days=max(1, int(days_ahead)))
+    scoped = []
+    for match in upcoming:
+        kickoff = parse_kickoff_utc(match.get('kickoff'))
+        if kickoff is not None and now_utc < kickoff <= cutoff:
+            scoped.append(match)
+    return scoped
 
-    total_goals = home_goals + away_goals
 
-    if market == '1X2':
-        if selection == 'Draw':
-            return 'win' if home_goals == away_goals else 'loss'
-        if home_team in selection:
-            return 'win' if home_goals > away_goals else 'loss'
-        if away_team in selection:
-            return 'win' if away_goals > home_goals else 'loss'
+def _fit_league_model(historical, fixtures, league):
+    """Retry once using broader real history from the same league."""
+    fixture_teams = {team for match in fixtures for team in (match['home_team'], match['away_team'])}
+    league_teams = {team for item in historical if item.get('league') == league
+                    for team in (item.get('home_team'), item.get('away_team'))}
+    last_fitted = None
+    for attempt, teams in enumerate((fixture_teams, league_teams), 1):
+        matches = _league_training_matches(historical, teams, league)
+        if len(matches) < MIN_TRAINING_MATCHES:
+            print(f"  {league}: attempt {attempt} has only {len(matches)} real league matches")
+            continue
+        model = DixonColesModel()
+        try:
+            model.fit(matches, maxiter=100 if attempt == 1 else 300)
+            last_fitted = model
+            covered = set(model.params.get('team_index', {}))
+            if fixture_teams <= covered:
+                print(f"  {league}: fitted on {model.training_matches} real league matches (attempt {attempt})")
+                return model
+            print(f"  {league}: attempt {attempt} lacks training coverage for {', '.join(sorted(fixture_teams - covered))}")
+        except (ValueError, RuntimeError, ArithmeticError) as exc:
+            print(f"  {league}: fit attempt {attempt} failed ({exc})")
+    # A valid fit may still cover some fixtures. Their predictions remain usable.
+    return last_fitted
 
-    if market == 'BTTS':
-        both_scored = home_goals > 0 and away_goals > 0
-        if 'BTTS Yes' in selection:
-            return 'win' if both_scored else 'loss'
-        if 'BTTS No' in selection:
-            return 'loss' if both_scored else 'win'
-
-    if market == 'OU':
-        match = re.search(r'\b(Over|Under)\s+(\d+(?:\.\d+)?)\b', selection, re.IGNORECASE)
-        if match:
-            direction = match.group(1).lower()
-            line = float(match.group(2))
-            if direction == 'over':
-                return _decision_from_probs(total_goals > line, total_goals < line)
-            return _decision_from_probs(total_goals < line, total_goals > line)
-
-    if market == 'TT':
-        match = re.search(r'\b(O|U|Over|Under)\s*(\d+(?:\.\d+)?)\b', selection, re.IGNORECASE)
-        if match:
-            if home_team in selection:
-                team_goals = home_goals
-            elif away_team in selection:
-                team_goals = away_goals
-            else:
-                return None
-            direction = match.group(1).lower()
-            line = float(match.group(2))
-            if direction in ('o', 'over'):
-                return _decision_from_probs(team_goals > line, team_goals < line)
-            return _decision_from_probs(team_goals < line, team_goals > line)
-
-    if market == 'AH':
-        match = re.search(r'\bAH\s*([+-]?\d+(?:\.\d+)?)\b', selection, re.IGNORECASE)
-        if match:
-            handicap = float(match.group(1))
-            if home_team in selection:
-                margin = home_goals + handicap - away_goals
-            elif away_team in selection:
-                margin = away_goals + handicap - home_goals
-            else:
-                return None
-            return _decision_from_probs(margin > 0, margin < 0)
-
-    return None
 
 def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_only=True):
     """
@@ -129,17 +126,16 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
     db.close()
     
     historical = []
+    now_utc = datetime.now(timezone.utc)
     for row in rows:
+        played = parse_kickoff_utc(row['kickoff'])
+        if played is None or played >= now_utc or str(row['match_id']).lower().startswith(('demo', 'sample')):
+            continue
         historical.append({
             'home_team': row['home_team'], 'away_team': row['away_team'],
             'home_goals': row['home_goals'], 'away_goals': row['away_goals'],
             'date': row['kickoff'], 'league': row['league']
         })
-    
-    if len(historical) < 50:
-        print(f"Only {len(historical)} matches in DB, loading sample data...")
-        loader = HistoricalDataLoader()
-        historical = loader.load_sample_data()
     
     print(f"Total historical matches: {len(historical)}")
     
@@ -150,6 +146,10 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
         upcoming = get_upcoming_matches()
         if configured_leagues:
             upcoming = [m for m in upcoming if m['league'] in configured_leagues]
+        upcoming = _prediction_window(
+            upcoming,
+            settings.get('fixture_days_ahead', 7),
+        )
         if not upcoming:
             print("No manual fixtures found. Add fixtures with:")
             print("  python3 scrapers/manual_fixtures.py --interactive")
@@ -163,16 +163,24 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
             season=settings.get('fixture_season'),
             use_rapidapi=bool(settings.get('api_football_use_rapidapi', False)),
         )
-        upcoming = fetcher.get_all_upcoming(configured_leagues)
-    
+        upcoming = []
+        for attempt in (1, 2):
+            try:
+                upcoming = fetcher.get_all_upcoming(configured_leagues)
+                if upcoming:
+                    break
+            except Exception as exc:
+                print(f"Fixture source attempt {attempt} failed ({exc})")
+        if not upcoming:
+            print("Checking existing real scheduled fixtures after source recovery attempts")
+            upcoming = get_upcoming_matches()
+        if configured_leagues:
+            upcoming = [m for m in upcoming if m['league'] in configured_leagues]
+        upcoming = _prediction_window(upcoming, settings.get('fixture_days_ahead', 7))
+
     if not upcoming:
-        print("No upcoming matches found - using demo data")
-        upcoming = [
-            {'match_id': 'demo1', 'home_team': 'Man City', 'away_team': 'Liverpool', 
-             'league': 'EPL', 'kickoff': '2026-04-26 15:00'},
-            {'match_id': 'demo2', 'home_team': 'Arsenal', 'away_team': 'Chelsea',
-             'league': 'EPL', 'kickoff': '2026-04-26 17:30'},
-        ]
+        print("No real upcoming fixtures in scope; existing picks are preserved")
+        return []
     
     print(f"Upcoming matches: {len(upcoming)}")
     
@@ -187,46 +195,14 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
             upcoming_by_league[league] = []
         upcoming_by_league[league].append(match)
     
-    # Fit one model per league
+    # Fit one model per league, with bounded recovery before excluding fixtures.
     league_models = {}
     for league, league_fixtures in upcoming_by_league.items():
-        # Get teams in this league's fixtures
-        league_teams = set()
-        for match in league_fixtures:
-            league_teams.add(match['home_team'])
-            league_teams.add(match['away_team'])
-        
-        # Filter historical matches to this league's teams
-        league_matches = []
-        for m in historical:
-            if (m.get('home_team') in league_teams and 
-                m.get('away_team') in league_teams and
-                m.get('home_goals') is not None and 
-                m.get('away_goals') is not None):
-                league_matches.append(MatchResult(
-                    home_team=m['home_team'],
-                    away_team=m['away_team'],
-                    home_goals=m['home_goals'],
-                    away_goals=m['away_goals'],
-                    date=m.get('date', '2025-01-01'),
-                    league=league
-                ))
-        
-        if len(league_matches) >= 5:
-            model = DixonColesModel()
-            try:
-                model.fit(league_matches)
-                league_models[league] = model
-                print(f"  {league}: Model fitted with {len(league_matches)} matches ({len(league_teams)} teams)")
-            except Exception as e:
-                print(f"  {league}: Model fit failed ({e}), using defaults")
-                league_models[league] = DixonColesModel()  # Use defaults
+        model = _fit_league_model(historical, league_fixtures, league)
+        if model is not None:
+            league_models[league] = model
         else:
-            print(f"  {league}: Only {len(league_matches)} matches, using defaults")
-            league_models[league] = DixonColesModel()
-    
-    # Use the first model as default
-    default_model = list(league_models.values())[0] if league_models else DixonColesModel()
+            print(f"  {league}: recovery exhausted; skipping this league, continuing the others")
     
     # Step 4: Scrape odds
     if not skip_scrape:
@@ -236,7 +212,7 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
             print(f"Scraped {len(odds)} odds entries")
         except Exception as e:
             print(f"Scraping failed: {e}")
-            print("Using existing/demo data")
+            print("Using existing prices, subject to the publication freshness checks")
     else:
         print("\n[4/8] Skipping scrape (using existing data)")
     
@@ -245,16 +221,29 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
     print("\n[5/8] Generating predictions...")
     layer_engine = AdjustmentLayerEngine(settings)
     layer_active_count = 0
+    generated_count = 0
+    excluded = []
     for match in upcoming:
         league = match.get('league', 'EPL')
-        model = league_models.get(league, default_model)
+        model = league_models.get(league)
+        if model is None:
+            excluded.append(match['match_id'])
+            continue
         preds = model.predict(match['home_team'], match['away_team'])
+        issue = prediction_issue(preds, match['match_id'], league)
+        if issue:
+            print(f"SKIPPED {match['match_id']}: {issue}")
+            excluded.append(match['match_id'])
+            continue
         preds = layer_engine.apply(match, preds)
         save_prediction(match['match_id'], preds)
         save_prediction_layers(match['match_id'], preds.get('layers', []))
         layer_active_count += sum(1 for layer in preds.get('layers', []) if layer.active)
+        generated_count += 1
 
-    print(f"Generated predictions for {len(upcoming)} matches")
+    invalidate_predictions(excluded)
+
+    print(f"Generated predictions for {generated_count} matches; excluded {len(excluded)} unsupported fixtures")
     print(f"  14-layer adjustments recorded: {layer_active_count} active layer hits")
 
     if predictions_only:
@@ -313,6 +302,7 @@ def run_pipeline(leagues=None, skip_scrape=False, use_fatigue=True, predictions_
         range_configs=range_configs,
         bookmaker=settings.get('default_bookmaker', 'polymarket'),
         context_gate=settings.get('context_gate'),
+        standings_path=settings.get('adjustment_layers', {}).get('standings_file'),
     )
     if use_ranges:
         picks = calc.generate_range_picks(requested_leagues[0] if requested_leagues else None)
@@ -379,84 +369,6 @@ def get_upcoming_matches():
     
     conn.close()
     return matches
-
-def update_results(match_id, result=None, home_goals=None, away_goals=None):
-    """Update match score and settle each pick against its own market rules."""
-    import sqlite3
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-
-    c.execute('SELECT home_team, away_team FROM matches WHERE match_id = ?', (match_id,))
-    match_row = c.fetchone()
-    if not match_row:
-        conn.close()
-        raise ValueError(f"No match found with id {match_id}")
-    home_team, away_team = match_row
-    
-    # Update match status
-    c.execute('''
-        UPDATE matches SET status = ?, home_goals = ?, away_goals = ?
-        WHERE match_id = ?
-    ''', ('completed', home_goals, away_goals, match_id))
-
-    c.execute('''
-        SELECT id, selection, market, odds, stake, range_code, quality
-        FROM picks
-        WHERE match_id = ? AND status IN ('pending', 'settled')
-    ''', (match_id,))
-
-    settled = []
-    for pick_id, selection, market, odds, stake, range_code, quality in c.fetchall():
-        pick_result = None
-        if home_goals is not None and away_goals is not None:
-            pick_result = _settle_selection(
-                selection, market, home_team, away_team, home_goals, away_goals
-            )
-        if pick_result is None:
-            pick_result = result
-        if pick_result not in {'win', 'loss', 'push'}:
-            conn.close()
-            raise ValueError(f"Could not settle pick {pick_id}: {market} {selection}")
-
-        if pick_result == 'win':
-            pnl = stake * (odds - 1)
-            payout = stake + pnl
-        elif pick_result == 'loss':
-            pnl = -stake
-            payout = 0
-        else:
-            pnl = 0
-            payout = stake
-
-        c.execute(
-            '''
-            UPDATE picks
-            SET status = 'settled', result = ?, pnl = ?, payout = ?,
-                settled_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-            ''',
-            (pick_result, pnl, payout, pick_id)
-        )
-        c.execute('DELETE FROM results WHERE pick_id = ?', (pick_id,))
-        c.execute(
-            '''
-            INSERT INTO results
-            (pick_id, match_id, range_code, quality, result, home_goals, away_goals,
-             stake, odds, payout, pnl)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''',
-            (pick_id, match_id, range_code, quality, pick_result, home_goals, away_goals,
-             stake, odds, payout, pnl)
-        )
-        settled.append((pick_id, selection, pick_result, pnl))
-    
-    conn.commit()
-    conn.close()
-    
-    print(f"Updated result for {match_id}: {home_team} {home_goals}-{away_goals} {away_team}")
-    for pick_id, selection, pick_result, pnl in settled:
-        print(f"  Pick {pick_id} {selection}: {pick_result} ({pnl:+.2f})")
-
 
 def settle_pick(pick_id, result):
     """Settle one pick and calculate pick-level P&L."""

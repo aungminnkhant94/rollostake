@@ -54,3 +54,39 @@ def injury_news(items):
     return [item for item in reconcile_news(items)
             if str(item.get('status') or '').lower() in
             {'injured', 'injury', 'suspended', 'out', 'doubtful'}]
+
+
+def news_role(item):
+    """Prefer roster position; injury location/player name cannot imply a role."""
+    patterns = (
+        ('goalkeeper', r'\b(?:goalkeeper|goal keeper|keeper|gk)\b'),
+        ('defense', r'\b(?:defender|defence|defense|centre back|center back|full back|wing back|cb|lb|rb|df)\b'),
+        ('attack', r'\b(?:striker|forward|winger|attacker|playmaker|top scorer|cf|st|fw)\b'),
+        ('midfield', r'\b(?:midfielder|midfield|mf|cm|dm)\b'),
+    )
+    position = str(item.get('position') or '').lower().replace('-', ' ')
+    codes = {'g': 'goalkeeper', 'd': 'defense', 'f': 'attack', 'm': 'midfield'}
+    if position.strip() in codes:
+        return codes[position.strip()]
+    for role, pattern in patterns:
+        if re.search(pattern, position):
+            return role
+    # Older imports include explicit roles in the reason rather than a column.
+    reason = str(item.get('reason') or '').lower().replace('-', ' ')
+    for role, pattern in patterns:
+        if re.search(pattern, reason):
+            return role
+    return 'unknown'
+
+
+def enrich_news_positions(cursor, team, rows):
+    """Use the same roster roles in probability adjustments and explanations."""
+    if cursor.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='squad_players'").fetchone():
+        positions = {player_key(team, name): position for name, position in cursor.execute(
+            'SELECT player_name,position FROM squad_players WHERE team=?', (team,)
+        ) if name and position}
+        for row in rows:
+            position = positions.get(player_key(team, row.get('player')))
+            if position:
+                row['position'] = position
+    return rows

@@ -1,5 +1,6 @@
 import math
 import unittest
+from itertools import product
 
 from analysis.adjustment_layers import AdjustmentLayerEngine
 from models.dixon_coles import DixonColesModel
@@ -7,7 +8,8 @@ from models.dixon_coles import DixonColesModel
 
 class BTTSProbabilityTests(unittest.TestCase):
     def test_btts_prices_unconditional_event_in_both_production_paths(self):
-        for home, away in [(0.3, 0.3), (1.143, 2.007), (1.541, 1.037)]:
+        means = (0.3, 0.6, 1.0, 1.541, 2.007, 3.0, 5.0)
+        for home, away in product(means, repeat=2):
             for rho in (0.0, -0.13):
                 with self.subTest(home=home, away=away, rho=rho):
                     # Independent Poisson identity, with the DC adjustment to 1-1.

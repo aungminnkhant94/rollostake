@@ -160,6 +160,18 @@ def init_db():
         )
     ''')
 
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS team_news_coverage (
+            id INTEGER PRIMARY KEY,
+            team TEXT NOT NULL,
+            league TEXT,
+            source TEXT NOT NULL,
+            observed_at TEXT NOT NULL,
+            fetched_at TEXT NOT NULL,
+            UNIQUE (team, source)
+        )
+    ''')
+
     # Current post-transfer-window squad snapshot. Keep this separate from
     # team_news: a registered player is context, not an injury or an automatic
     # positive/negative model adjustment.
@@ -275,6 +287,11 @@ def init_db():
     _add_column_if_missing(c, 'predictions', 'adj_prob_draw', 'REAL')
     _add_column_if_missing(c, 'predictions', 'adj_prob_away', 'REAL')
     _add_column_if_missing(c, 'predictions', 'adjustment_note', 'TEXT')
+    _add_column_if_missing(c, 'predictions', 'model_status', "TEXT DEFAULT 'UNKNOWN'")
+    _add_column_if_missing(c, 'predictions', 'model_league', 'TEXT')
+    _add_column_if_missing(c, 'predictions', 'training_matches', 'INTEGER DEFAULT 0')
+    _add_column_if_missing(c, 'predictions', 'home_training_matches', 'INTEGER DEFAULT 0')
+    _add_column_if_missing(c, 'predictions', 'away_training_matches', 'INTEGER DEFAULT 0')
     _add_column_if_missing(c, 'picks', 'range_code', "TEXT DEFAULT 'D'")
     _add_column_if_missing(c, 'picks', 'reasoning', 'TEXT')
     _add_column_if_missing(c, 'picks', 'risk_note', 'TEXT')

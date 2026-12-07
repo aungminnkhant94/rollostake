@@ -65,8 +65,8 @@
     "enabled": true,
     "blocked_ranges": ["C", "D"],
     "required_layers": {
-      "default": [1, 2, 7, 10],
-      "goal_markets": [1, 2, 3, 7, 10]
+      "default": [1, 2, 5, 7, 10, 11],
+      "goal_markets": [1, 2, 3, 5, 7, 10, 11]
     }
   },
   "dashboard_auto_open": false

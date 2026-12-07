@@ -1,6 +1,8 @@
 """Resolve match ids across fixture sources."""
 
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -8,13 +10,28 @@ from config.paths import DB_PATH
 from config.settings import load_settings
 from utils.team_normalizer import normalize_team_name
 
+_frozen_timezone = ContextVar("frozen_fixture_timezone", default=None)
+
 
 def _fixture_timezone():
+    zone = _frozen_timezone.get()
+    if zone is not None:
+        return zone
     try:
         settings = load_settings()
         return ZoneInfo(settings.get("fixture_timezone", "Asia/Macau"))
     except (Exception, ZoneInfoNotFoundError):
         return timezone(timedelta(hours=8), "Asia/Macau")
+
+
+@contextmanager
+def freeze_fixture_timezone():
+    """Reuse the same fixture timezone while processing immutable inputs."""
+    token = _frozen_timezone.set(_fixture_timezone())
+    try:
+        yield
+    finally:
+        _frozen_timezone.reset(token)
 
 
 def parse_kickoff_utc(value: str):
@@ -84,12 +101,13 @@ def _closest_kickoff_match(rows: list[tuple[str, str]], kickoff: str) -> str:
     return best_match_id
 
 
-def resolve_match_id(row: dict, statuses=None) -> str:
+def resolve_match_id(row: dict, statuses=None, allow_unknown_id_fallback: bool = True) -> str:
     """Resolve CSV row to the local SQLite match_id.
 
     Laptop fixtures may use football-data ids while server imports may create
     manual_* ids from the same home/away/kickoff. Prefer an existing match_id,
-    but fall back to teams plus kickoff or teams only when needed.
+    but fall back to teams plus kickoff or teams only when needed. Strict
+    explicit-ID callers also require any supplied metadata to agree.
     """
     match_id = (row.get("match_id") or "").strip()
     home_team = normalize_team_name((row.get("home_team") or "").strip())
@@ -99,15 +117,34 @@ def resolve_match_id(row: dict, statuses=None) -> str:
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     if match_id:
-        c.execute("SELECT match_id, status FROM matches WHERE match_id = ?", (match_id,))
+        c.execute(
+            "SELECT match_id, status, home_team, away_team, kickoff FROM matches WHERE match_id = ?",
+            (match_id,),
+        )
         found = c.fetchone()
         if found:
+            consistent = True
+            if not allow_unknown_id_fallback:
+                consistent = (
+                    (not home_team or home_team == normalize_team_name(found[2]))
+                    and (not away_team or away_team == normalize_team_name(found[3]))
+                )
+                if kickoff:
+                    instant = parse_kickoff_utc(kickoff)
+                    consistent = consistent and instant is not None and instant == parse_kickoff_utc(found[4])
+                league = str(row.get("league") or "").strip()
+                if league and consistent:
+                    actual_league, = c.execute("SELECT league FROM matches WHERE match_id = ?", (match_id,)).fetchone()
+                    consistent = league == actual_league
             conn.close()
-            if not statuses or found[1] in statuses:
+            if consistent and (not statuses or found[1] in statuses):
                 return found[0]
             # An explicit known id belongs to that historical fixture.  If its
             # status is outside the caller's scope, skip it instead of silently
             # remapping the row to a newer fixture with the same teams.
+            return ""
+        if not allow_unknown_id_fallback:
+            conn.close()
             return ""
 
     clauses = ["home_team = ?", "away_team = ?"]
