@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.paths import DB_PATH
+from utils.team_normalizer import normalize_team_name
 
 # Football-Data.co.uk CSV URLs
 # Season format: 2526 = 2025-26 season
@@ -23,11 +24,16 @@ SEASONS = {
     '2324': '2023-24',
     '2425': '2024-25',
     '2526': '2025-26',
+    '2627': '2026-27',
 }
 
 LEAGUE_CODES = {
     'EPL': 'E0',      # England Premier League
     'Championship': 'E1',
+    'Ligue2': 'F2',
+    'Bundesliga2': 'D2',
+    'SerieB': 'I2',
+    'LaLiga2': 'SP2',
     'L1': 'F1',       # France Ligue 1
     'Bundesliga': 'D1', # Germany Bundesliga
     'SerieA': 'I1',   # Italy Serie A
@@ -101,10 +107,12 @@ class FootballDataLoader:
                     else:
                         date = date_str
                     
+                    home_team = normalize_team_name(row['HomeTeam'].strip())
+                    away_team = normalize_team_name(row['AwayTeam'].strip())
                     match = {
-                        'match_id': f"{row['HomeTeam']}_vs_{row['AwayTeam']}_{date}",
-                        'home_team': row['HomeTeam'].strip(),
-                        'away_team': row['AwayTeam'].strip(),
+                        'match_id': f"{home_team}_vs_{away_team}_{date}",
+                        'home_team': home_team,
+                        'away_team': away_team,
                         'home_goals': int(row['FTHG']),
                         'away_goals': int(row['FTAG']),
                         'date': date,

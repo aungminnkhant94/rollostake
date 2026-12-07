@@ -216,26 +216,6 @@ def _empty_range_profile() -> dict:
     }
 
 
-def _merge_range_profiles(profiles: list[dict]) -> dict:
-    total = sum(item.get("picks", 0) for item in profiles)
-    if total <= 0:
-        return _empty_range_profile()
-
-    merged = {
-        "picks": total,
-        "market_counts": dict(sum((Counter(item.get("market_counts", {})) for item in profiles), Counter())),
-        "selection_type_counts": dict(sum((Counter(item.get("selection_type_counts", {})) for item in profiles), Counter())),
-        "line_counts": dict(sum((Counter(item.get("line_counts", {})) for item in profiles), Counter())),
-        "odds_bucket_counts": dict(sum((Counter(item.get("odds_bucket_counts", {})) for item in profiles), Counter())),
-        "market_share": {},
-    }
-    merged["market_share"] = {
-        key: value / total
-        for key, value in merged["market_counts"].items()
-    }
-    return merged
-
-
 def _source_label(source: Path) -> str:
     try:
         return str(source.relative_to(Path.cwd()))

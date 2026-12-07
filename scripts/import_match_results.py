@@ -88,36 +88,24 @@ def _settle_selection(selection, market, home_team, away_team, home_goals, away_
     return None
 
 
-def _same_fixture_window(primary_kickoff: str, candidate_kickoff: str) -> bool:
-    primary = parse_kickoff_utc(primary_kickoff)
-    candidate = parse_kickoff_utc(candidate_kickoff)
-    if primary is None or candidate is None:
-        return False
-    return abs((candidate - primary).total_seconds()) <= 3 * 24 * 60 * 60
-
-
-def _duplicate_match_ids(c, match_id: str, home_team: str, away_team: str) -> list[str]:
-    c.execute("SELECT kickoff FROM matches WHERE match_id = ?", (match_id,))
-    row = c.fetchone()
-    primary_kickoff = row[0] if row else ""
-
-    c.execute(
+def _duplicate_match_ids(c, match_id, home_team, away_team, league, kickoff):
+    instant = parse_kickoff_utc(kickoff)
+    if not league or instant is None:
+        return [match_id]
+    candidates = c.execute(
         """
         SELECT match_id, kickoff
         FROM matches
-        WHERE home_team = ? AND away_team = ?
+        WHERE match_id <> ? AND home_team = ? AND away_team = ? AND league = ?
           AND status IN ('scheduled', 'stale')
-        ORDER BY kickoff
+        ORDER BY match_id
         """,
-        (home_team, away_team),
+        (match_id, home_team, away_team, league),
     )
-    duplicates = [match_id]
-    for candidate_id, candidate_kickoff in c.fetchall():
-        if candidate_id == match_id:
-            continue
-        if _same_fixture_window(primary_kickoff, candidate_kickoff):
-            duplicates.append(candidate_id)
-    return duplicates
+    return [match_id] + [
+        candidate_id for candidate_id, candidate_kickoff in candidates
+        if parse_kickoff_utc(candidate_kickoff) == instant
+    ]
 
 
 def _match_kickoff(c, match_id: str) -> str:
@@ -238,18 +226,18 @@ def update_results(match_id, result=None, home_goals=None, away_goals=None, allo
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
 
-    c.execute("SELECT home_team, away_team, kickoff FROM matches WHERE match_id = ?", (match_id,))
+    c.execute("SELECT home_team, away_team, league, kickoff FROM matches WHERE match_id = ?", (match_id,))
     match_row = c.fetchone()
     if not match_row:
         conn.close()
         raise ValueError(f"No match found with id {match_id}")
-    home_team, away_team, kickoff = match_row
+    home_team, away_team, league, kickoff = match_row
     if not allow_future and not kickoff_result_window_elapsed(kickoff):
         conn.close()
         local_kickoff = format_kickoff_local(kickoff)
         raise ValueError(f"Refusing to settle {match_id}: final-result window has not passed in Macau time ({local_kickoff})")
 
-    match_ids = _duplicate_match_ids(c, match_id, home_team, away_team)
+    match_ids = _duplicate_match_ids(c, match_id, home_team, away_team, league, kickoff)
 
     for resolved_match_id in match_ids:
         c.execute(
@@ -341,7 +329,11 @@ def import_results(path: str) -> dict:
     now_utc = datetime.now(timezone.utc)
     with open(path, newline="", encoding="utf-8-sig") as f:
         for row in csv.DictReader(f):
-            match_id = resolve_match_id(row, statuses=("scheduled", "stale"))
+            match_id = resolve_match_id(
+                row,
+                statuses=("scheduled", "stale"),
+                allow_unknown_id_fallback=False,
+            )
             if not match_id:
                 skipped += 1
                 continue
@@ -361,6 +353,14 @@ def import_results(path: str) -> dict:
                 continue
             update_results(match_id, "auto", home_goals, away_goals)
             imported += 1
+    if imported:
+        try:
+            from analysis.paper_comparison import refresh_report
+            report = refresh_report(db_path=DB_PATH)
+            if report:
+                print(f"Paper comparison: {report['status']}; {report['completed_weeks']} completed weeks")
+        except Exception as exc:
+            print(f"Paper report unavailable (settled results preserved): {exc}")
     return {"imported": imported, "skipped": skipped, "future_skipped": future_skipped}
 
 

@@ -37,6 +37,7 @@ output/
 research/cache/
 research/results/
 research/agent_runs/
+data/paper_comparison/
 
 # Config (contains secrets)
 config/settings.json

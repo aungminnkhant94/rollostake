@@ -48,6 +48,16 @@ class MatchResolverTests(unittest.TestCase):
             resolved = resolve_match_id(row, statuses=("scheduled", "stale"))
         self.assertEqual(resolved, "current")
 
+    def test_unknown_explicit_id_can_be_required_to_fail_closed(self):
+        row = {"match_id": "unknown", "home_team": "Valencia", "away_team": "Barcelona"}
+        with patch("utils.match_resolver.DB_PATH", self.db_path):
+            resolved = resolve_match_id(
+                row,
+                statuses=("scheduled", "stale"),
+                allow_unknown_id_fallback=False,
+            )
+        self.assertEqual(resolved, "")
+
 
 if __name__ == "__main__":
     unittest.main()

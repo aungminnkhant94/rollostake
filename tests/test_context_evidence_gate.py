@@ -93,8 +93,10 @@ class ContextGateTests(unittest.TestCase):
                 ("m1", 1, "Rolling blend", "NO_SIGNAL"),
                 ("m1", 2, "Elo SoS", "ACTIVE"),
                 ("m1", 3, "Finishing quality", "MISSING_DATA"),
+                ("m1", 5, "Manager bounce", "NO_SIGNAL"),
                 ("m1", 7, "Injuries", "NO_SIGNAL"),
                 ("m1", 10, "Rest days", "ACTIVE"),
+                ("m1", 11, "Rotation", "NO_SIGNAL"),
             ],
         )
         conn.commit()

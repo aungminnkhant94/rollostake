@@ -45,6 +45,9 @@ class WeeklyFixtureWindowTests(unittest.TestCase):
 
         self.assertEqual([fixture["match_id"] for fixture in fixtures], ["espn_eng_1_inside"])
         self.assertEqual(fixtures[0]["kickoff"], "2026-09-18 23:00")
+        self.assertEqual(request_json.call_count, 8)
+        self.assertTrue(all("dates=202609" in call.args[0] for call in request_json.call_args_list))
+        self.assertTrue(all("-" not in call.args[0].split("dates=")[1] for call in request_json.call_args_list))
 
 
 if __name__ == "__main__":

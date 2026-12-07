@@ -18,7 +18,9 @@ from analysis.edge_calculator import EdgeCalculator
 from config.paths import DASHBOARD_DIR, DB_PATH, ensure_runtime_dirs
 from config.settings import load_settings
 from models.core import init_db
+from utils.forecast_history import utc_record_time
 from utils.match_resolver import parse_kickoff_utc
+from utils.prediction_safety import publication_issues
 
 
 class DashboardGenerator:
@@ -35,9 +37,7 @@ class DashboardGenerator:
         except (Exception, ZoneInfoNotFoundError):
             self.display_tz = timezone(timedelta(hours=8), "Asia/Macau")
         self.range_configs = EdgeCalculator.range_configs_from_settings(self.settings)
-        self.active_range_codes = list(self.range_configs.keys())
-        if set(self.active_range_codes) == {"C", "D"}:
-            self.active_range_codes = ["D", "C"]
+        self.tab_range_codes = [code for code in self.range_configs if code != "C"]
 
     def _risk_name(self, code: str) -> str:
         config = self.range_configs.get((code or "").upper())
@@ -55,7 +55,6 @@ class DashboardGenerator:
             """
             SELECT p.*, m.home_team, m.away_team, m.league, m.kickoff,
                    m.home_fatigue_score, m.away_fatigue_score, m.fatigue_advantage,
-                   (SELECT MAX(pr.calculated_at) FROM predictions pr WHERE pr.match_id=p.match_id) AS latest_prediction_at,
                    (SELECT GROUP_CONCAT(DISTINCT l.slip_id)
                     FROM parley_legs l
                     JOIN parley_slips s ON s.id=l.slip_id
@@ -97,49 +96,12 @@ class DashboardGenerator:
         rows.sort(key=lambda row: (self._kickoff_sort_key(row.get("played_at")), int(row.get("id") or 0)))
         return rows
 
-    def _quality_summary(self, picks: List[Dict]) -> str:
-        rows = []
-        for quality in ("STRONG", "KEEP", "CAUTION"):
-            settled = [p for p in picks if p.get("result") in ("win", "loss", "push") and p.get("quality") == quality]
-            wins = sum(1 for p in settled if p.get("result") == "win")
-            losses = sum(1 for p in settled if p.get("result") == "loss")
-            pushes = sum(1 for p in settled if p.get("result") == "push")
-            decisions = wins + losses
-            win_rate = (wins / decisions * 100) if decisions else 0
-            pnl = sum(float(p.get("pnl") or 0) for p in settled)
-            rows.append(
-                f"<div><span>{quality}</span><strong>{wins}W-{losses}L"
-                f"{('-' + str(pushes) + 'P') if pushes else ''}</strong>"
-                f"<small>{win_rate:.1f}% · ${pnl:+,.0f}</small></div>"
-            )
-        return f"<div class=\"quality-summary\">{''.join(rows)}</div>"
-
     def _results_for_code(self, results: List[Dict], code: str) -> List[Dict]:
         return [
             r for r in results
             if (r.get("range_code") or "").upper() == code
             and r.get("result") in ("win", "loss", "push")
         ]
-
-    def _quality_summary_from_results(self, results: List[Dict], code: str = None) -> str:
-        if code:
-            results = self._results_for_code(results, code)
-
-        rows = []
-        for quality in ("STRONG", "KEEP", "CAUTION"):
-            settled = [r for r in results if r.get("result") in ("win", "loss", "push") and r.get("quality") == quality]
-            wins = sum(1 for r in settled if r.get("result") == "win")
-            losses = sum(1 for r in settled if r.get("result") == "loss")
-            pushes = sum(1 for r in settled if r.get("result") == "push")
-            decisions = wins + losses
-            win_rate = (wins / decisions * 100) if decisions else 0
-            pnl = sum(float(r.get("pnl") or 0) for r in settled)
-            rows.append(
-                f"<div><span>{quality}</span><strong>{wins}W-{losses}L"
-                f"{('-' + str(pushes) + 'P') if pushes else ''}</strong>"
-                f"<small>{win_rate:.1f}% / ${pnl:+,.0f}</small></div>"
-            )
-        return f"<div class=\"quality-summary\">{''.join(rows)}</div>"
 
     def _stats(self, rows: List[Dict]) -> Dict:
         wins = sum(1 for r in rows if r.get("result") == "win")
@@ -192,75 +154,6 @@ class DashboardGenerator:
             '<div class="performance-heading">'
             f'<div><span>Settled performance</span><h2>{label} results</h2></div>'
             f"<p>{total['settled']} settled picks in this risk band, split by quality.</p>"
-            "</div>"
-            f'<div class="performance-grid">{"".join(cards)}</div>'
-            "</section>"
-        )
-
-    def _range_performance_summary(self, results: List[Dict]) -> str:
-        settled = [r for r in results if r.get("result") in ("win", "loss", "push")]
-
-        def stats(rows: List[Dict]) -> Dict:
-            wins = sum(1 for r in rows if r.get("result") == "win")
-            losses = sum(1 for r in rows if r.get("result") == "loss")
-            pushes = sum(1 for r in rows if r.get("result") == "push")
-            staked = sum(float(r.get("stake") or 0) for r in rows)
-            pnl = sum(float(r.get("pnl") or 0) for r in rows)
-            roi = (pnl / staked * 100) if staked else 0.0
-            return {
-                "settled": len(rows),
-                "wins": wins,
-                "losses": losses,
-                "pushes": pushes,
-                "staked": staked,
-                "pnl": pnl,
-                "roi": roi,
-            }
-
-        def record(item: Dict) -> str:
-            push = f"-{item['pushes']}P" if item["pushes"] else ""
-            return f"{item['wins']}W-{item['losses']}L{push}"
-
-        def money(value: float) -> str:
-            return f"${value:+,.2f}"
-
-        overall = stats(settled)
-        codes = ["C", "D"]
-        by_code = {
-            code: stats([r for r in settled if (r.get("range_code") or "").upper() == code])
-            for code in codes
-        }
-
-        usable = {code: item for code, item in by_code.items() if item["staked"] > 0}
-        leader_code = max(usable, key=lambda code: usable[code]["roi"]) if usable else ""
-        leader_text = (
-            f"Best so far: {self._risk_name(leader_code)} at {usable[leader_code]['roi']:+.1f}% ROI."
-            if leader_code
-            else "No settled range results yet."
-        )
-
-        cards = []
-        for label, item, code in (
-            ("Overall", overall, ""),
-            (self._risk_name("C"), by_code["C"], "C"),
-            (self._risk_name("D"), by_code["D"], "D"),
-        ):
-            card_class = " performance-leader" if code and code == leader_code else ""
-            tone = "good" if item["roi"] >= 0 else "bad"
-            cards.append(
-                f'<div class="performance-card{card_class}">'
-                f"<span>{label}</span>"
-                f'<strong class="{tone}">{item["roi"]:+.1f}%</strong>'
-                f"<small>{item['settled']} settled - {record(item)}</small>"
-                f"<div>Staked ${item['staked']:,.0f} / P&amp;L {money(item['pnl'])}</div>"
-                "</div>"
-            )
-
-        return (
-            '<section class="range-performance">'
-            '<div class="performance-heading">'
-            '<div><span>Settled performance</span><h2>Total ROI and risk-band comparison</h2></div>'
-            f"<p>{leader_text}</p>"
             "</div>"
             f'<div class="performance-grid">{"".join(cards)}</div>'
             "</section>"
@@ -536,6 +429,13 @@ class DashboardGenerator:
                 result["away"].append(row)
         return result
 
+    def _placement_label(self, created_at: str) -> str:
+        stamp = utc_record_time(created_at)
+        if stamp is None:
+            return ""
+        local = stamp.astimezone(self.display_tz).strftime("%b %d, %H:%M Macau")
+        return f'<div class="pick-meta">Placed {html.escape(local)}</div>'
+
     def _render_pick(self, code: str, pick: Dict, index: int) -> str:
         quality = pick.get("quality") or "KEEP"
         quality_class = quality.lower()
@@ -548,19 +448,10 @@ class DashboardGenerator:
         pick_id = int(pick["id"])
         win_profit = round(float(pick["stake"]) * (float(pick["odds"]) - 1))
         reasoning = self._pick_reasoning(pick)
-        retained_notice = ''
-        try:
-            created = datetime.fromisoformat(str(pick.get('created_at')).replace('Z', '+00:00'))
-            calculated = datetime.fromisoformat(str(pick.get('latest_prediction_at')).replace('Z', '+00:00'))
-            created = created.replace(tzinfo=timezone.utc) if created.tzinfo is None else created
-            calculated = calculated.replace(tzinfo=timezone.utc) if calculated.tzinfo is None else calculated
-            if created < calculated:
-                retained_notice = '<div class="pick-meta">Earlier pick · retained for settlement</div>'
-        except (TypeError, ValueError):
-            pass
+        exposure_note = ""
         if pick.get('pending_parley_ids'):
             slip_ids = ', #'.join(str(pick['pending_parley_ids']).split(','))
-            retained_notice += (
+            exposure_note = (
                 f'<div class="pick-meta"><strong>Exposure:</strong> also included in pending Parley #{html.escape(slip_ids)}</div>'
             )
         
@@ -603,11 +494,12 @@ class DashboardGenerator:
     <div class="pick-main">
       <div class="pick-title"><span class="market-pill">{market}</span>{selection} <span class="badge {quality_class}">{self._quality_label(quality)}</span></div>
       <div class="pick-meta">{matchup} · <span>{kickoff}</span> · {league}</div>
-      {retained_notice}
+      {self._placement_label(pick.get('created_at'))}
+      {exposure_note}
     </div>
     <div class="numbers">
-      <div><strong>@{float(pick['odds']):.2f}</strong><span>Odds</span></div>
-      <div><strong class="good">+{float(pick['edge_pct']):.1f}%</strong><span>Edge</span></div>
+      <div><strong>@{float(pick['odds']):.4f}</strong><span>Placed odds</span></div>
+      <div><strong class="good">+{float(pick['edge_pct']):.1f}%</strong><span>Edge at entry</span></div>
       <div><strong>${float(pick['stake']):.0f}</strong><span>Stake</span></div>
     </div>
     <div class="result" id="result-{pick_id}">pending</div>
@@ -636,6 +528,14 @@ class DashboardGenerator:
 
     def _render_range(self, code: str, picks: List[Dict], results_history: List[Dict], active: bool) -> str:
         config = self.range_configs[code]
+        if code == "C":
+            section_class = "pending-high-risk"
+            heading = "<h2>Pending High Risk picks</h2>"
+            history = ""
+        else:
+            section_class = "range on" if active else "range"
+            heading = self._risk_performance_summary(code, results_history)
+            history = self._history_table(results_history, code)
         grouped = self._group_by_date(picks)
         strong = sum(1 for p in picks if p.get("quality") == "STRONG")
         keep = sum(1 for p in picks if p.get("quality") == "KEEP")
@@ -646,17 +546,14 @@ class DashboardGenerator:
         settled_roi = (f'{settled["roi"]:+.1f}%' if settled["staked"] else "-")
         settled_pnl_class = "good" if settled["pnl"] >= 0 else "bad"
         settled_bank = config.bankroll + settled["pnl"]
-        stake_slots = int(settled_bank // config.flat_stake) if config.flat_stake > 0 else 0
-        if stake_slots <= 0:
+        if not picks and settled_bank < config.flat_stake:
             range_note = (
-                f"{len(picks)} picks &middot; bank ${settled_bank:,.2f} is below "
-                f"the ${config.flat_stake:,.0f} flat stake, so this band is paused until the bank is topped up or stake size is changed."
+                f"New picks paused &middot; ${settled_bank:,.2f} bank "
+                f"with a ${config.flat_stake:,.0f} flat stake."
             )
         else:
-            range_note = (
-                f"{len(picks)} picks &middot; planned stake ${total_stake:,.0f} "
-                f"&middot; {stake_slots} stake slots available from live bank &middot; correlated same-match exposure is flagged in each pick's risk note."
-            )
+            pick_count = len(picks)
+            range_note = f"{pick_count} pending {'pick' if pick_count == 1 else 'picks'} &middot; ${total_stake:,.0f} staked"
         cards = []
         index = 1
 
@@ -674,8 +571,8 @@ class DashboardGenerator:
             cards.append('<div class="empty">No picks generated for this risk band yet.</div>')
 
         return f"""
-<section class="range {'on' if active else ''}" id="range-{code}">
-  {self._risk_performance_summary(code, results_history)}
+<section class="{section_class}" id="range-{code}">
+  {heading}
   <div class="pnl-bar">
     <div><span>Base Bank</span><strong>${config.bankroll:,.0f}</strong></div>
     <div><span>Flat Stake</span><strong>${config.flat_stake:,.0f}</strong></div>
@@ -692,7 +589,7 @@ class DashboardGenerator:
   <div class="range-note">{range_note}</div>
   {self._render_filter(code, picks)}
   {''.join(cards)}
-  {self._history_table(results_history, code)}
+  {history}
 </section>
 """
 
@@ -735,10 +632,17 @@ class DashboardGenerator:
         learned = calc._learned_performance_adjustments()
         loss_traps = calc._loss_trap_segments()
         reliability = calc._settled_market_reliability()
+        parley_reliability = calc._settled_parley_reliability()
         raw_candidates = calc.generate_picks(min_edge=0.02)
+        self.production_blocks = calc.production_blocks
         candidates = []
         for raw_pick in raw_candidates:
             pick = calc._apply_settled_reliability(raw_pick, "D", reliability)
+            # Retain the singles downside safeguard; independent leg evidence
+            # may impose a larger penalty. Do not count two penalties twice.
+            parley_pick = calc._apply_settled_reliability(raw_pick, "P", parley_reliability)
+            if parley_pick.model_prob < pick.model_prob:
+                pick = parley_pick
             if calc.context_gate_enabled and pick.missing_context:
                 continue
             odds = float(pick.odds or 0)
@@ -832,12 +736,19 @@ class DashboardGenerator:
         with closing(sqlite3.connect(DB_PATH)) as conn:
             pnl, reserved = conn.execute("SELECT COALESCE(SUM(CASE WHEN status='settled' THEN pnl ELSE 0 END),0), COALESCE(SUM(CASE WHEN status='pending' THEN stake ELSE 0 END),0) FROM parley_slips").fetchone()
             available = float(self.settings.get('bankroll', 100)) + pnl - reserved
+            pending_labels = {
+                str(row[0]) for row in conn.execute(
+                    "SELECT DISTINCT label FROM parley_slips WHERE status='pending' AND label IS NOT NULL"
+                )
+            }
             used = {r[0] for r in conn.execute("SELECT l.match_id FROM parley_legs l JOIN parley_slips s ON s.id=l.slip_id WHERE s.status='pending'")}
             used.update(r[0] for r in conn.execute("SELECT match_id FROM picks WHERE status='pending'"))
             if singles is not None:
                 used.update(p.match_id for p in singles)
         slips = []
         for label, legs, boosters in [('Conservative 2-leg', 2, 0), ('Balanced 3-leg', 3, 1)]:
+            if label in pending_labels:
+                continue
             if available < stake:
                 break
             slip = self._build_parley_slip(label, [p for p in candidates if p['match_id'] not in used], legs, max_boosters=boosters)
@@ -854,6 +765,14 @@ class DashboardGenerator:
             slips = self.preview_parley_slips()
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
+        new_slips = [slip for slip in slips if not c.execute(
+            "SELECT 1 FROM parley_slips s JOIN parley_legs l ON l.slip_id=s.id WHERE s.slip_key=? LIMIT 1",
+            (self._parley_slip_key(slip),),
+        ).fetchone()]
+        issues = publication_issues(c, [leg for slip in new_slips for leg in slip['legs']])
+        if issues:
+            conn.close()
+            raise ValueError('Publication blocked: ' + '; '.join(issues))
         saved = []
         for slip in slips:
             slip_key = self._parley_slip_key(slip)
@@ -974,10 +893,11 @@ class DashboardGenerator:
     <div class="rank">#{index}</div>
     <div class="pick-main">
       <div class="pick-title"><span class="market-pill">PARLEY</span>{title} <span class="badge keep">KEEP</span></div>
-      <div class="pick-meta">{leg_count} legs &middot; low odds model pool &middot; no same-match legs</div>
+      <div class="pick-meta">{leg_count} legs</div>
+      {self._placement_label(slip.get('created_at'))}
     </div>
     <div class="numbers">
-      <div><strong>@{float(slip["odds"]):.2f}</strong><span>Total Odds</span></div>
+      <div><strong>@{float(slip["odds"]):.4f}</strong><span>Placed odds</span></div>
       <div><strong class="good">{float(slip["model_prob"]):.1%}</strong><span>Model Hit</span></div>
       <div><strong>${stake:,.0f}</strong><span>Stake</span></div>
       <div><strong class="{'good' if pnl >= 0 else 'bad'}">{('$' + format(pnl, '+,.0f')) if status == 'settled' else ('+$' + format(potential_profit, ',.0f'))}</strong><span>{'P&L' if status == 'settled' else 'Profit'}</span></div>
@@ -1121,7 +1041,7 @@ class DashboardGenerator:
             '</section>'
         )
 
-    def _render_parley(self) -> str:
+    def _render_parley(self, active: bool = False) -> str:
         candidates = self._parley_candidates()
         saved_slips = self._get_parley_slips()
         pending_slips = [slip for slip in saved_slips if slip.get("status") == "pending"]
@@ -1140,7 +1060,7 @@ class DashboardGenerator:
         settled_bank = bank + stats["pnl"]
 
         return f"""
-<section class="range" id="range-PARLEY">
+<section class="range{' on' if active else ''}" id="range-PARLEY">
   <section class="range-performance">
     <div class="performance-heading">
       <div><span>Parley</span><h2>Low-odds slips from the model pool</h2></div>
@@ -1160,7 +1080,7 @@ class DashboardGenerator:
     <div><span>P&amp;L</span><strong class="{pnl_class}">${stats["pnl"]:+,.2f}</strong></div>
     <div><span>Bank</span><strong class="{pnl_class}">${settled_bank:,.2f}</strong></div>
   </div>
-  <div class="range-note">{len(pending_slips)} pending parley slips &middot; every leg must win &middot; Parley is now saved and settled separately from High Risk and Low Risk.</div>
+  <div class="range-note">{len(pending_slips)} pending parley slips &middot; every leg must win.</div>
   <div class="day-header"><span>Current Pending Parley</span><small>{len(pending_slips)} {'slip' if len(pending_slips) == 1 else 'slips'}</small></div>
   {"".join(cards)}
   {self._render_parley_history(saved_slips)}
@@ -1272,8 +1192,10 @@ class DashboardGenerator:
         results_history = self.get_results_history()
         by_range = {
             code: [p for p in picks if (p.get("range_code") or "D").upper() == code]
-            for code in self.active_range_codes
+            for code in self.range_configs
         }
+        if not by_range.get("C"):
+            by_range.pop("C", None)
 
         js_picks = {
             code: [
@@ -1287,9 +1209,9 @@ class DashboardGenerator:
             ]
             for code, range_picks in by_range.items()
         }
-        js_bank = {code: self.range_configs[code].bankroll for code in self.active_range_codes}
+        js_bank = {code: self.range_configs[code].bankroll for code in by_range}
         js_settled = {}
-        for code in self.active_range_codes:
+        for code in by_range:
             range_results = [
                 r for r in results_history
                 if (r.get("range_code") or "").upper() == code
@@ -1305,18 +1227,23 @@ class DashboardGenerator:
 
         generated = datetime.now(timezone.utc).astimezone(self.display_tz).strftime("%A, %B %d, %Y at %H:%M")
         total_picks = len(picks)
-        flat_stake = float(self.settings.get("flat_stake", 0))
         source_label = html.escape(str(self.settings.get("default_bookmaker", "polymarket")).title())
         tab_buttons = "".join(
             f'<button class="tab {"on" if index == 0 else ""}" onclick="switchRange(\'{code}\')">'
             f"{html.escape(self.range_configs[code].name)}</button>"
-            for index, code in enumerate(self.active_range_codes)
-        ) + '<button class="tab" onclick="switchRange(\'PARLEY\')">Parley</button>'
-        active_codes_json = json.dumps(self.active_range_codes)
+            for index, code in enumerate(self.tab_range_codes)
+        )
+        parley_tab_class = "tab" if self.tab_range_codes else "tab on"
+        tab_buttons += f'<button class="{parley_tab_class}" onclick="switchRange(\'PARLEY\')">Parley</button>'
+        rendered_codes_json = json.dumps(list(by_range))
         range_sections = "".join(
             self._render_range(code, by_range[code], results_history, index == 0)
-            for index, code in enumerate(self.active_range_codes)
-        ) + self._render_parley()
+            for index, code in enumerate(self.tab_range_codes)
+        ) + self._render_parley(active=not self.tab_range_codes)
+        pending_high_risk = (
+            self._render_range("C", by_range["C"], results_history, active=False)
+            if "C" in by_range else ""
+        )
 
         html_doc = f"""<!DOCTYPE html>
 <html lang="en">
@@ -1351,12 +1278,6 @@ body {{ background:var(--background); color:var(--ink); min-height:100vh; font-f
 .tab:hover {{ color:var(--ink); background:var(--panel); }}
 .tab.on {{ background:var(--panel); color:var(--accent); border-bottom:2px solid var(--accent); font-weight:600; }}
 .intro {{ background:var(--panel); border:1px solid var(--line); border-radius:16px; box-shadow:0 1px 3px var(--shadow); padding:20px; line-height:1.65; margin-bottom:16px; color:var(--muted); }}
-.intro strong {{ color:var(--ink); }}
-.quality-summary {{ display:grid; grid-template-columns:repeat(3,minmax(140px,1fr)); gap:16px; margin:0 0 24px; }}
-.quality-summary div {{ background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; box-shadow:0 1px 3px var(--shadow); }}
-.quality-summary span {{ display:block; color:var(--muted); font-size:.75rem; font-weight:700; text-transform:uppercase; letter-spacing:.05em; margin-bottom:4px; }}
-.quality-summary strong {{ display:block; color:var(--ink); font-size:1.5rem; line-height:1.2; }}
-.quality-summary small {{ color:var(--muted); font-size:.875rem; }}
 .range-performance {{ background:var(--panel); border:1px solid var(--line); border-radius:16px; box-shadow:0 1px 3px var(--shadow); padding:20px; margin:0 0 16px; }}
 .performance-heading {{ display:flex; justify-content:space-between; align-items:flex-start; gap:16px; margin-bottom:16px; }}
 .performance-heading span {{ display:block; color:var(--muted); font-size:.75rem; font-weight:700; text-transform:uppercase; letter-spacing:.05em; margin-bottom:4px; }}
@@ -1495,7 +1416,6 @@ button.loss {{ color:var(--bad); border-color:#ef444433; }}
 @media (max-width:900px) {{
   .site-header {{ gap:12px; align-items:flex-start; flex-direction:column; }}
   .pnl-bar {{ grid-template-columns:repeat(2,minmax(120px,1fr)); gap:10px; }}
-  .quality-summary {{ grid-template-columns:1fr; }}
   .performance-heading {{ flex-direction:column; }}
   .performance-heading p {{ max-width:none; text-align:left; }}
   .performance-grid {{ grid-template-columns:1fr; }}
@@ -1551,9 +1471,10 @@ button.loss {{ color:var(--bad); border-color:#ef444433; }}
     {tab_buttons}
   </div>
   <div class="intro">
-    <strong>Polymarket risk-band workflow.</strong> All kickoff and played dates are shown in Macau time. High Risk keeps the bigger price band for carefully vetted upside; Low Risk keeps the tighter price band. Both use flat ${flat_stake:,.0f} staking, quality flags, correlated-exposure notes, and browser-side result settlement.
+    All kickoff and played dates are shown in Macau time. The result buttons preview settlements in this browser.
   </div>
   {self._fixture_coverage_summary()}
+  {pending_high_risk}
   {range_sections}
 </main>
 <script>
@@ -1561,7 +1482,7 @@ const KEY = 'rollo-range-results-v1';
 const PICKS = {json.dumps(js_picks)};
 const BANK = {json.dumps(js_bank)};
 const SETTLED = {json.dumps(js_settled)};
-const ACTIVE_RANGES = {active_codes_json};
+const RENDERED_RANGES = {rendered_codes_json};
 const FIXTURE_PAGE_SIZE = 10;
 const LOW_RISK_HISTORY_PAGE_SIZE = 10;
 const PARLEY_HISTORY_PAGE_SIZE = 5;
@@ -1746,7 +1667,7 @@ function renderLowRiskHistoryPage(requestedPage) {{
   buttons.innerHTML = controls.join('');
 }}
 
-ACTIVE_RANGES.forEach(updateRange);
+RENDERED_RANGES.forEach(updateRange);
 renderFixtureOddsPage(1);
 renderLowRiskHistoryPage(1);
 renderParleyHistoryPage(1);

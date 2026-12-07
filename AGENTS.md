@@ -1,24 +1,35 @@
 # RolloStake Agent Handoff
 
-Shared rules: read `C:/Users/aungm/.agents/AGENTS.md` and follow it — it is the single source of truth for all of Rollo's AI tools. (Kimi Code CLI loads only this project file when launched here; this line is its route to the shared hub.)
+Read the shared rules at `C:/Users/aungm/.agents/AGENTS.md`. If the host cannot
+access that file, get the applicable rules from the task coordinator.
 
 This file is the working context for another model or agent taking over this repo.
+
+For takeover, parallel work, or repository orientation, start with
+[docs/AGENT_START_HERE.md](docs/AGENT_START_HERE.md) after the mandatory harness
+context command.
+For an authorized full weekly run, continue from that guide into
+`WEEKLY_AGENT_HANDOFF.md`.
 
 <!-- ROLLO-HARNESS:START -->
 ## Rollo Harness — Multi-Agent Collaboration Protocol
 
-This repository is shared by Codex/OpenAI and Kimi Code agents.
+Any assigned agent may own a RolloStake task within its authorized scope.
+
+Run harness commands against `C:/Users/aungm/Desktop/rollostake`. From a task
+worktree, add `--path 'C:/Users/aungm/Desktop/rollostake'` to each harness
+command so all agents use the same queue and handoff.
 
 ### Mandatory startup behavior
 Before any repository inspection or project work, run this as the first
 repository command. It is required in addition to personal-context bootstrap:
 
-`python -m rollo_harness.cli context --agent <agent-id>`
+`python -m rollo_harness.cli context --path 'C:/Users/aungm/Desktop/rollostake'`
 
-Use `codex-sol` when running in Codex/OpenAI and `kimi-k3` when running in Kimi Code.
-`codex-sol` is the existing harness identity, not an assertion that Sol is the
-active model. Keep that identity for continuity when using Astra High.
-Do not ask the user to relay what another agent did if the information is available in `.harness`, Git history, or the working tree.
+Codex adds `--agent codex-sol` and Kimi Code adds `--agent kimi-k3`. These are
+stable IDs. Other agents use the read-only command as shown. If the harness or
+operations checkout is unavailable, use the coordinator's handoff and pinned
+Git revision as described in the start guide.
 
 ### During work
 - Treat `.harness/state.json` as shared operational state.
@@ -36,19 +47,23 @@ Do not ask the user to relay what another agent did if the information is availa
   ask Rollo to carry messages between agents.
 
 ### Task lifecycle
-For a task from the shared queue:
+For a task from the shared queue, a supported writer uses its own harness ID.
+For assignments to any other agent, the coordinator runs the queue commands
+under its own ID and records the actual assignee in the task brief and result.
+
 1. `python -m rollo_harness.cli task start <TASK-ID> --agent <agent-id>`
-2. Perform the work and verification.
+2. The assigned agent performs the work and verifies the result.
 3. `python -m rollo_harness.cli task done <TASK-ID> --agent <agent-id> --summary "<result>"`
 
 ### Mandatory handoff behavior
-After substantial work, run this as the final repository action before the
-user-facing completion report. A completion message or personal-context update
-does not replace this harness handoff:
+After substantial work, the agent with a supported writer ID records the
+handoff as the final repository action before the completion report. Other
+agents give the coordinator their handoff evidence to record under the
+coordinator's ID, with the actual assignee named.
 
 `python -m rollo_harness.cli handoff --agent <agent-id> --summary "<what changed>" --next "<recommended next action>"`
 
-If blocked, use:
+For a blocker, use the blocked status.
 
 `python -m rollo_harness.cli handoff --agent <agent-id> --summary "<blocker>" --next "<what is needed next>" --status blocked`
 
@@ -65,9 +80,10 @@ For `/stake`, full weekly predictions, or `update`, use the `rollostake-operatio
 
 ## Agent Model and Working Scope
 
-- Rollo selected **GPT-6 Astra with High reasoning** for Codex work on this
-  project on September 5, 2026. Honor that choice when model selection is
-  available. An instruction file does not change or verify the active app model.
+- Follow Rollo's latest explicit Codex model choice. Check Personal Context for
+  the saved preference and the [decision log](.harness/DECISIONS.md) for recent
+  updates. Check the client configuration for model and reasoning defaults.
+  Keep `codex-sol` as the harness identity.
 - Continue authorized work through verification. Resolve routine choices from
   project evidence; ask only when a missing answer materially affects the
   outcome or authorization. A model upgrade does not expand the task scope.
@@ -177,15 +193,17 @@ fatigue, cup fatigue, rest days, rotation, luck regression, lambda cap
 - STRONG / KEEP / CAUTION: quality labels from edge and learned historical performance. Do not assume STRONG is always best.
 - Learning: own settled RolloStake results matter most. Friend cards are secondary structure signals.
 - Official markets: `1X2`, `OU`, `BTTS`, `TT`, `AH`.
-- Quarter AH lines: avoid official picks until settlement supports half-win/half-loss accounting.
+- Quarter lines in AH, OU, and TT: exclude official picks until settlement supports half-win/half-loss accounting.
 
 ## Current Dashboard Behavior
 
 Tabs are ordered:
 
 1. Low Risk
-2. High Risk
-3. Parley
+2. Parley
+
+High Risk history stays in SQLite under range `C`. Any pending High Risk
+picks appear above the tab panels until settlement.
 
 History tables show match played/kickoff date, not settled/import date.
 
@@ -227,7 +245,7 @@ Parley currently:
 
 ## Model Rules To Preserve
 
-- Do not mix High Risk and Low Risk history together in the dashboard.
+- Keep High Risk history in SQLite and Low Risk history in its own dashboard tab.
 - Do not show settled/import date in history; show match played date.
 - Do not blindly chase more picks. The user wants better win rate, not filler.
 - Historical reviews found Low Risk `KEEP` outperforming `STRONG`; recheck settled segment counts and returns before calling that current. Respect implemented learned rules.
