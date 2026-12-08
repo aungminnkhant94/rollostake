@@ -362,7 +362,7 @@ refresh the price.
 - Official selections must use fresh odds tied to the exact fixture.
 - Official prices must use the executable ask, not a midpoint. Related goal
   markets must pass logical-coherence checks before import and publication.
-- Edge is `model probability - (1 / decimal odds)`.
+- Edge is expected value per unit staked: `(model probability - 1 / decimal odds) / (1 / decimal odds) = model probability * decimal odds - 1` (stored in `picks.edge_pct` as a percentage).
 - Prices and selections must be preserved exactly enough for correct market
   settlement.
 

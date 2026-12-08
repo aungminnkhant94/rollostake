@@ -65,7 +65,8 @@ class EdgeCalculator:
     """
     Calculates edge between model prediction and bookmaker odds.
     
-    Edge = Model Prob - Bookmaker Implied Prob
+    Edge = (Model Prob - Bookmaker Implied Prob) / Bookmaker Implied Prob
+         = Model Prob * Decimal Odds - 1 (expected value per unit staked)
     
     Quality thresholds:
     - STRONG: Edge >= 25%

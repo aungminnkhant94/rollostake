@@ -18,6 +18,8 @@ PROVENANCE_COLUMNS = {
 
 def supported_line(line):
     """Only integer/half lines have supported win/loss/push settlement."""
+    if isinstance(line, bool):
+        return False
     return math.isfinite(line) and abs(math.modf(line)[0]) in (0.0, 0.5)
 
 
@@ -25,15 +27,21 @@ def selection_issue(market, selection):
     market = str(market or "").upper()
     if market not in {"OU", "TT", "AH"}:
         return None
-    if re.search(r"\d(?:\.\d+)?\s*[/,]\s*[+-]?\d", str(selection or "")):
+    text = str(selection or "").strip()
+    if market == "AH" and re.search(r"\bDNB\s*$", text, re.IGNORECASE):
+        return None
+    if re.search(r"\d(?:\.\d+)?\s*[/,]\s*[+-]?\d", text):
         return "unsupported split/quarter or malformed goal line"
     patterns = {
         "OU": r"\b(?:Over|Under)\s+([+-]?\d+(?:\.\d+)?)\s*$",
         "TT": r"\b(?:O|U|Over|Under)\s*([+-]?\d+(?:\.\d+)?)\s*$",
         "AH": r"(?:\bAH\s*)?([+-]?\d+(?:\.\d+)?)\s*$",
     }
-    match = re.search(patterns[market], str(selection or ""), re.IGNORECASE)
-    if not match or not supported_line(float(match.group(1))):
+    match = re.search(patterns[market], text, re.IGNORECASE)
+    if not match:
+        return "unsupported split/quarter or malformed goal line"
+    line = float(match.group(1))
+    if not supported_line(line) or (market in {"OU", "TT"} and line < 0):
         return "unsupported split/quarter or malformed goal line"
     return None
 

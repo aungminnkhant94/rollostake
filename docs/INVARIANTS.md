@@ -55,16 +55,60 @@ official publication receipt and contributes zero additional prospective
 weeks. This measurement leaves ample room inside the 180-second worker
 budget on that snapshot. Other slates may take longer.
 
-## Open counterexamples and proof limits
+## Closed counterexamples · December 7, 2026
 
-- **Team-name overlap.** With home `Home`, away `Home City`, and final
-  score 2–0, `_settle_selection("Home City Win", "1X2", "Home", "Home City", 2, 0)`
-  returns a win. The substring can select the wrong team. Canonical market
-  labels and known aliases need identity tests shared by pricing and settlement.
-- **Legacy pick override.** With a future scheduled fixture and a pending
-  pick at decimal odds 2, `main.settle_pick(id, "win")` records a win
-  while the match stays scheduled. The guarded match-score paths now share
-  the time check. This separate manual override remains a bypass.
+The following counterexamples were reproduced, fixed, and locked down in
+`tests/test_history_bug_properties.py`:
+
+- **Team-name overlap and alias settlement.** `_settle_selection` replaced plain
+  substring checks (`home_team in selection`) with boundary-aware, longest-match
+  team resolution (`_match_team_side`) plus canonical prefix normalization, and
+  now fails closed (`None`) on ambiguous matches and unsupported quarter/split
+  lines.
+- **Legacy pick override and void immutability.** `main.settle_pick` now shares
+  the 105-minute `kickoff_result_window_elapsed` guard and refuses to overwrite
+  voided picks. Calling `main.run_pipeline(..., predictions_only=False)` now
+  raises instead of bypassing reviewed card publication.
+- **Dixon-Coles negative score cells.** Inside the optimizer's box bounds
+  (`lambda > 1 / |rho|`), `_dc_correction` turns negative (`lambda > 7.69` at
+  `rho = -0.13`, or `lambda > 3.33` at `rho = -0.30`). `DixonColesModel.predict`
+  now clamps low-score correction factors at `0.0` before renormalization,
+  preserving exact values on the interior while enforcing Kolmogorov
+  non-negativity across the full parameter box.
+- **Odds coherence gaps.** `utils/odds_quality.find_incoherent_selections` now
+  checks all ordered line pairs (closing the adjacent-pair staircase gap),
+  preserves trailing `.0` labels (`Over 2.0` → `Under 2.0`), fixes the trailing
+  TT `O→U` substitution regex, and adds `Under` monotonicity, `AH` monotonicity,
+  `BTTS Yes <= Over 1.5`, and `TT O(k) <= OU Over(k)` dominance checks.
+- **Line-safety domain bugs.** `supported_line` rejects Python `bool` values;
+  `selection_issue` rejects negative `OU`/`TT` lines and admits `AH` draw-no-bet
+  (`DNB`) labels consistent with `PROJECT_SPEC.md`.
+- **Non-commutative deduplication.** `reconcile_history` and `reconcile_news`
+  now sort/tie-break deterministically so output is invariant to input row
+  permutation.
+- **Dynamic DB binding in `void_pick`.** `void_pick(..., db_path=None)` now
+  resolves `DB_PATH` at call time rather than import time, preventing patched
+  test calls from touching the default database path.
+- **Team-name map gaps & case invariance.** Added missing Bundesliga aliases
+  (`Bayern Munchen`, `FC St. Pauli`, `Monchengladbach`, `Gladbach`), removed
+  unreachable accented duplicate keys stripped by NFKD normalization before
+  lookup, and added case-insensitive matching against canonical values so
+  uppercase/lowercase inputs like `TOTTENHAM` or `VERONA` round-trip to
+  canonical form.
+- **Edge-formula contract mismatch.** `PROJECT_SPEC.md` and `EdgeCalculator`'s
+  class docstring now match `EdgeCalculator.calculate_edge`: expected value per
+  unit staked (`(p - 1/o) / (1/o) = p·o − 1`), not raw probability difference.
+
+## Remaining open counterexamples and proof limits
+
+- **Unidentifiable scale ridge in `DixonColesModel.fit`.** Scaling every attack
+  parameter by `c > 0` and every defense parameter by `1/c` leaves `lambda_h`,
+  `lambda_a`, and the log-likelihood strictly identical within box bounds.
+- **Candidate-stage odds age.** `EdgeCalculator` ranks stored odds without
+  filtering `odds.scraped_at`; the publication gate enforces the 6-hour cap.
+- **Heuristic keyword collision in legacy news reasons.** When a row omits a
+  roster `position`, `utils.player_news.news_role` matches explicit role words
+  in free-text `reason` (for example, prose containing `"forward"`).
 - **Writer interleavings.** The single-process capital proof holds for a
   fixed snapshot. Preview fingerprint checks and separate single and Parley
   writes do not constitute a proof of atomic publication under concurrent
@@ -72,6 +116,10 @@ budget on that snapshot. Other slates may take longer.
 - **Source identity without a supplied ID.** The legacy team-only fallback
   can be ambiguous when the same ordered teams have multiple fixtures.
   Strict metadata checks on explicit result IDs do not prove the ID-free path.
+- **Price-anchor threshold interaction.** Because `q = (p + 1/o)/2` satisfies
+  `q·o − 1 = (p·o − 1)/2`, keeping an unchanged `min_edge = 0.10` filter selects
+  only candidates with raw EV `p·o − 1 >= 0.20`, discarding moderate raw edges.
+  Evaluate calibration improvement separately from the selection threshold.
 
 ## Historical coverage
 
