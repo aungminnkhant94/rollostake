@@ -72,6 +72,9 @@ latest harness handoff, requested scope, and the next authorized write.
 
 ## Parallel work and takeover
 
+For pstack task planning, verification and dependent PRs, use the
+[RolloStake pstack skill](../.agents/skills/rollostake-pstack/SKILL.md).
+
 1. **Check ownership in the operations checkout.** Read the
    [latest handoff](../.harness/HANDOFF.md) and relevant
    [decisions](../.harness/DECISIONS.md) there. Before claiming or taking over
