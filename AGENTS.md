@@ -8,7 +8,10 @@ This file is the working context for another model or agent taking over this rep
 For takeover, parallel work, or repository orientation, start with
 [docs/AGENT_START_HERE.md](docs/AGENT_START_HERE.md) after the mandatory harness
 context command.
-For an authorized full weekly run, continue from that guide into
+
+For pstack engineering and verification, use
+[rollostake-pstack](.agents/skills/rollostake-pstack/SKILL.md).
+For an authorized full weekly run, continue from the start guide into
 `WEEKLY_AGENT_HANDOFF.md`.
 
 <!-- ROLLO-HARNESS:START -->
