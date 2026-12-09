@@ -3,17 +3,20 @@ Football-Data.co.uk Loader
 Fetches free historical match data for model training.
 """
 
-import requests
 import csv
 import io
+import math
 import sqlite3
 import sys
-from typing import List, Dict
 from datetime import datetime
 from pathlib import Path
+from typing import Dict, List, Optional
+
+import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.paths import DB_PATH
+from models.core import MATCH_STATS_COLUMNS, ensure_match_stats_table
 from utils.team_normalizer import normalize_team_name
 
 # Football-Data.co.uk CSV URLs
@@ -41,6 +44,141 @@ LEAGUE_CODES = {
 }
 
 BASE_URL = 'https://www.football-data.co.uk/mmz4281/{season}/{league}.csv'
+
+
+def _parse_int(value) -> Optional[int]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(parsed) or parsed < 0 or not parsed.is_integer():
+        return None
+    return int(parsed)
+
+
+def _parse_odds(value) -> Optional[float]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(parsed) or parsed <= 1.0:
+        return None
+    return parsed
+
+
+def _parse_line(value) -> Optional[float]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = float(text)
+    except ValueError:
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+def _extract_match_stats(row: Dict[str, str]) -> Dict[str, Optional[float]]:
+    """Extract optional shots, cards, and sharp opening/closing odds from a CSV row."""
+    stats = {
+        'home_shots': _parse_int(row.get('HS')),
+        'away_shots': _parse_int(row.get('AS')),
+        'home_sot': _parse_int(row.get('HST')),
+        'away_sot': _parse_int(row.get('AST')),
+        'home_corners': _parse_int(row.get('HC')),
+        'away_corners': _parse_int(row.get('AC')),
+        'home_red': _parse_int(row.get('HR')),
+        'away_red': _parse_int(row.get('AR')),
+        'pinnacle_open_home': _parse_odds(row.get('PSH')),
+        'pinnacle_open_draw': _parse_odds(row.get('PSD')),
+        'pinnacle_open_away': _parse_odds(row.get('PSA')),
+        'pinnacle_close_home': _parse_odds(row.get('PSCH')),
+        'pinnacle_close_draw': _parse_odds(row.get('PSCD')),
+        'pinnacle_close_away': _parse_odds(row.get('PSCA')),
+        'pinnacle_open_over25': _parse_odds(row.get('P>2.5')),
+        'pinnacle_open_under25': _parse_odds(row.get('P<2.5')),
+        'pinnacle_close_over25': _parse_odds(row.get('PC>2.5')),
+        'pinnacle_close_under25': _parse_odds(row.get('PC<2.5')),
+        'pinnacle_ah_line': _parse_line(row.get('AHCh')) if row.get('AHCh') not in (None, '') else _parse_line(row.get('AHh')),
+        'pinnacle_close_ah_home': _parse_odds(row.get('PCAHH')) or _parse_odds(row.get('PAHH')),
+        'pinnacle_close_ah_away': _parse_odds(row.get('PCAHA')) or _parse_odds(row.get('PAHA')),
+        'betfair_close_home': _parse_odds(row.get('BFECH')),
+        'betfair_close_draw': _parse_odds(row.get('BFECD')),
+        'betfair_close_away': _parse_odds(row.get('BFECA')),
+        'betfair_close_over25': _parse_odds(row.get('BFEC>2.5')),
+        'betfair_close_under25': _parse_odds(row.get('BFEC<2.5')),
+        'avg_close_home': _parse_odds(row.get('AvgCH')),
+        'avg_close_draw': _parse_odds(row.get('AvgCD')),
+        'avg_close_away': _parse_odds(row.get('AvgCA')),
+        'avg_close_over25': _parse_odds(row.get('AvgC>2.5')),
+        'avg_close_under25': _parse_odds(row.get('AvgC<2.5')),
+    }
+    return {k: v for k, v in stats.items() if v is not None}
+
+
+def parse_csv_content(content: str, league: str, season: str) -> List[Dict]:
+    """Parse a football-data.co.uk CSV string into normalized match records with stats."""
+    cleaned = content.lstrip('\ufeff')
+    reader = csv.DictReader(io.StringIO(cleaned))
+    matches = []
+    for row in reader:
+        try:
+            if not row.get('HomeTeam') or not row.get('AwayTeam'):
+                continue
+            if not row.get('FTHG') or not row.get('FTAG'):
+                continue
+
+            date_str = (row.get('Date') or '').strip()
+            if '/' in date_str:
+                day, month, year = date_str.split('/')
+                year = '20' + year if len(year) == 2 else year
+                date = f"{year}-{month.zfill(2)}-{day.zfill(2)}"
+            else:
+                date = date_str
+
+            home_team = normalize_team_name(row['HomeTeam'].strip())
+            away_team = normalize_team_name(row['AwayTeam'].strip())
+            match = {
+                'match_id': f"{home_team}_vs_{away_team}_{date}",
+                'home_team': home_team,
+                'away_team': away_team,
+                'home_goals': int(row['FTHG']),
+                'away_goals': int(row['FTAG']),
+                'date': date,
+                'league': league,
+                'result': (row.get('FTR') or '').strip(),
+                'season': season,
+            }
+
+            b365_h = _parse_odds(row.get('B365H'))
+            b365_d = _parse_odds(row.get('B365D'))
+            b365_a = _parse_odds(row.get('B365A'))
+            if b365_h is not None:
+                match['odds_home'] = b365_h
+            if b365_d is not None:
+                match['odds_draw'] = b365_d
+            if b365_a is not None:
+                match['odds_away'] = b365_a
+
+            stats = _extract_match_stats(row)
+            if stats:
+                match['stats'] = stats
+
+            matches.append(match)
+        except (ValueError, KeyError):
+            continue
+    return matches
 
 
 def current_season_code(reference_date: datetime = None) -> str:
@@ -86,54 +224,9 @@ class FootballDataLoader:
             response.raise_for_status()
             
             # Parse CSV
-            content = response.content.decode('utf-8', errors='ignore')
-            reader = csv.DictReader(io.StringIO(content))
-            
-            matches = []
-            for row in reader:
-                try:
-                    # Skip incomplete rows
-                    if not row.get('HomeTeam') or not row.get('AwayTeam'):
-                        continue
-                    if not row.get('FTHG') or not row.get('FTAG'):
-                        continue
-                    
-                    # Parse date
-                    date_str = row.get('Date', '')
-                    if '/' in date_str:
-                        day, month, year = date_str.split('/')
-                        year = '20' + year if len(year) == 2 else year
-                        date = f"{year}-{month.zfill(2)}-{day.zfill(2)}"
-                    else:
-                        date = date_str
-                    
-                    home_team = normalize_team_name(row['HomeTeam'].strip())
-                    away_team = normalize_team_name(row['AwayTeam'].strip())
-                    match = {
-                        'match_id': f"{home_team}_vs_{away_team}_{date}",
-                        'home_team': home_team,
-                        'away_team': away_team,
-                        'home_goals': int(row['FTHG']),
-                        'away_goals': int(row['FTAG']),
-                        'date': date,
-                        'league': league,
-                        'result': row.get('FTR', ''),  # H/D/A
-                        'season': season,
-                    }
-                    
-                    # Include odds if available (B365 = Bet365)
-                    if row.get('B365H'):
-                        match['odds_home'] = float(row['B365H'])
-                    if row.get('B365D'):
-                        match['odds_draw'] = float(row['B365D'])
-                    if row.get('B365A'):
-                        match['odds_away'] = float(row['B365A'])
-                    
-                    matches.append(match)
-                    
-                except (ValueError, KeyError) as e:
-                    continue
-            
+            content = response.content.decode('utf-8-sig', errors='ignore')
+            matches = parse_csv_content(content, league=league, season=season)
+
             print(f"  Loaded {len(matches)} matches")
             return matches
             
@@ -149,16 +242,34 @@ class FootballDataLoader:
             all_matches.extend(matches)
         return all_matches
     
-    def save_to_db(self, matches: List[Dict]):
-        """Save matches to SQLite database."""
-        conn = sqlite3.connect(DB_PATH)
+    def save_to_db(self, matches: List[Dict], db_path=None):
+        """Save matches and optional match_stats rows to SQLite database."""
+        target = Path(db_path) if db_path is not None else DB_PATH
+        conn = sqlite3.connect(target)
         c = conn.cursor()
-        
+        ensure_match_stats_table(c)
+
+        stats_cols_sql = ', '.join(MATCH_STATS_COLUMNS)
+        stats_placeholders = ', '.join('?' for _ in MATCH_STATS_COLUMNS)
+        stats_updates = ', '.join(
+            f"{col} = COALESCE(excluded.{col}, match_stats.{col})"
+            for col in MATCH_STATS_COLUMNS
+        )
+        stats_upsert_sql = f'''
+            INSERT INTO match_stats (match_id, season, source, {stats_cols_sql})
+            VALUES (?, ?, 'football_data', {stats_placeholders})
+            ON CONFLICT(match_id) DO UPDATE SET
+                season = COALESCE(excluded.season, match_stats.season),
+                {stats_updates},
+                updated_at = CURRENT_TIMESTAMP
+        '''
+
         count = 0
+        stats_count = 0
         for match in matches:
             c.execute('''
                 INSERT INTO matches
-                (match_id, home_team, away_team, league, kickoff, 
+                (match_id, home_team, away_team, league, kickoff,
                  home_goals, away_goals, status)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(match_id) DO UPDATE SET
@@ -175,13 +286,21 @@ class FootballDataLoader:
                 match['away_goals'],
                 'completed'
             ))
-            
+
             if c.rowcount > 0:
                 count += 1
-        
+
+            stats = match.get('stats')
+            if stats:
+                c.execute(
+                    stats_upsert_sql,
+                    (match['match_id'], match.get('season')) + tuple(stats.get(col) for col in MATCH_STATS_COLUMNS),
+                )
+                stats_count += 1
+
         conn.commit()
         conn.close()
-        print(f"Upserted {count} completed matches to database")
+        print(f"Upserted {count} completed matches and {stats_count} match_stats rows to database")
     
     def load_all_data(self, leagues: List[str] = None, seasons: List[str] = None):
         """

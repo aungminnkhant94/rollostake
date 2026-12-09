@@ -170,6 +170,7 @@ migrations. The persistent entities are:
 | Entity | Purpose |
 |---|---|
 | `matches` | Fixtures, kickoff, league, score, status, and fatigue summary. |
+| `match_stats` | Optional Football-Data match stats (shots, shots on target, corners, red cards) and sharp bookmaker opening/closing odds (Pinnacle, Betfair Exchange, market average). |
 | `odds` | Bookmaker market selections, decimal prices, implied probability, and collection time. |
 | `predictions` | One current model prediction per match, including lambdas, market probabilities, `model_status`, `model_league`, total `training_matches`, and home/away team training counts. |
 | `prediction_adjustment_layers` | Per-match, per-layer before/after lambdas, notes, activity, and evidence state. |
@@ -717,13 +718,16 @@ after review and credible holdout evidence, followed by an explicit code,
 configuration, test, and specification change.
 
 `scripts/validate_shadow_models.py` additionally runs a SELECT-only
-chronological base-model comparison. It uses training results available at
-each cutoff, fixed decay/shrinkage options, identical fixture support and
-holdout matches, and stores forecasts/scores and the live DB hash. Its
-unweighted vector likelihood is regression-checked against production,
-including probability flooring. It cannot replay missing historical context,
-quote executable odds/closing prices or establish card ROI; its variants are
-never imported by the production pipeline.
+chronological base-model and Model V2 comparison. It uses training results
+available at each cutoff, fixed decay/shrinkage options, fold-fitted shot-based
+expected goals (`models/xg_proxy.py`), red-card downweighting, and de-vigged
+Pinnacle opening/closing sharp benchmarks (`utils/market_math.py`) over
+identical fixture support and holdout matches, and stores forecasts, Brier,
+log-loss, calibration error, simulated opening-line net ROI/CLV, and the DB
+hash. Its unweighted vector likelihood and vectorized prediction path are
+regression-checked against production, including probability flooring. It cannot
+replay missing historical 14-layer context or confirm live Polymarket fills; its
+variants are never imported by the production prediction pipeline.
 
 ### 13.1 Prospective conservative probability comparison
 
@@ -732,7 +736,12 @@ by `analysis/paper_comparison.py`. It freezes the current input DB, analytical
 settings without credentials, Python sources, context and reviewed draft;
 hashes the snapshot; and compares current production, a fixed 50/50 calibrated
 model/price benchmark, and half-strength rolling-form movement with all later
-layers rerun. The existing selectors and gates run on private copies. Official
+layers rerun. New captures also run isolated Model V2 challengers
+(`model_v2_xg` and `model_v2_anchored_fee`, using `ModelV2DixonColes` refitted
+strictly on pre-capture exact-league history plus all 14 context layers, with
+a silent 5% Polymarket sports taker-fee deduction on `model_v2_anchored_fee`)
+under `extra_variants`, while keeping archived protocol-v1 captures fully
+verifiable. The existing selectors and gates run on private copies. Official
 probabilities, picks, stakes and settings are unchanged. A reproduction failure
 excludes the affected damped fixture. Optional research failures warn and log;
 official publication still requires fresh, unchanged inputs and all gates.
