@@ -69,13 +69,29 @@ def main():
         print("Historical refresh blocked; empty source scope: " + ", ".join(failures))
         return 1
 
+    with_shots = sum(
+        1 for m in all_matches
+        if (m.get("stats") or {}).get("home_sot") is not None and (m.get("stats") or {}).get("away_sot") is not None
+    )
+    with_sharp = sum(
+        1 for m in all_matches
+        if (m.get("stats") or {}).get("pinnacle_close_home") is not None
+        or (m.get("stats") or {}).get("pinnacle_close_over25") is not None
+    )
+
     if args.dry_run:
-        print(f"\n[DRY RUN] Validated {len(all_matches)} completed matches; database unchanged")
+        print(
+            f"\n[DRY RUN] Validated {len(all_matches)} completed matches "
+            f"({with_shots} with shot stats, {with_sharp} with Pinnacle closing odds); database unchanged"
+        )
         return 0
 
     loader.save_to_db(all_matches)
 
-    print(f"\nHistorical update complete: {len(all_matches)} completed matches processed")
+    print(
+        f"\nHistorical update complete: {len(all_matches)} completed matches processed "
+        f"({with_shots} with shot stats, {with_sharp} with Pinnacle closing odds)"
+    )
     return 0
 
 

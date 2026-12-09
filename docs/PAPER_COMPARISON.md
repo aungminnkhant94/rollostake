@@ -1,12 +1,22 @@
 # Conservative probability paper comparison
 
-The next normal reviewed publication automatically freezes three versions:
+The next normal reviewed publication automatically freezes three core versions
+plus two isolated Model V2 challengers (`extra_variants`):
 
-| Version | Probability change |
-|---|---|
-| `current` | Existing production probabilities, calibration and selection rules |
-| `price_anchor_half` | Average the existing calibrated probability and `1 / executable decimal odds` |
-| `rolling_form_damped` | Halve the rolling-form lambda movement, then rerun all later adjustment layers |
+| Version | Group | Probability / edge change |
+|---|---|---|
+| `current` | core | Existing production probabilities, calibration and selection rules |
+| `price_anchor_half` | core | Average the existing calibrated probability and `1 / executable decimal odds` |
+| `rolling_form_damped` | core | Halve the rolling-form lambda movement, then rerun all later adjustment layers |
+| `model_v2_xg` | `extra_variants` | Refit `ModelV2DixonColes` (180-day decay, ridge `2.0`, 50% shot-xG blend, `0.65` red-card weight, 380-match window) on frozen pre-capture history, then rerun all 14 context layers |
+| `model_v2_anchored_fee` | `extra_variants` | `model_v2_xg` + 50/50 market anchor + silent Polymarket 5% sports taker-fee edge adjustment |
+
+Archived captures from earlier weeks remain valid and contribute to the
+four-week core checkpoint unchanged; Model V2 challengers accumulate separate
+prospective evidence in `model_v2_challengers`. The report also emits a
+diagnostic `low_risk_fee_ev_trial` showing Polymarket 5% sports fee net returns,
+net-EV filtering, and `OU`-only / `KEEP`-only subsets on `current` and
+`price_anchor_half` Low Risk decisions without altering official picks or stakes.
 
 These are paper experiments. Official picks, stakes, banks and model settings
 continue through the existing reviewed publication gate. The 8–10 supported

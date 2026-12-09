@@ -19,10 +19,73 @@ def _add_column_if_missing(cursor, table: str, column: str, definition: str):
     if column not in columns:
         cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
-def init_db():
+MATCH_STATS_COLUMNS = (
+    'home_shots', 'away_shots', 'home_sot', 'away_sot',
+    'home_corners', 'away_corners', 'home_red', 'away_red',
+    'pinnacle_open_home', 'pinnacle_open_draw', 'pinnacle_open_away',
+    'pinnacle_close_home', 'pinnacle_close_draw', 'pinnacle_close_away',
+    'pinnacle_open_over25', 'pinnacle_open_under25',
+    'pinnacle_close_over25', 'pinnacle_close_under25',
+    'pinnacle_ah_line', 'pinnacle_close_ah_home', 'pinnacle_close_ah_away',
+    'betfair_close_home', 'betfair_close_draw', 'betfair_close_away',
+    'betfair_close_over25', 'betfair_close_under25',
+    'avg_close_home', 'avg_close_draw', 'avg_close_away',
+    'avg_close_over25', 'avg_close_under25',
+)
+
+
+def ensure_match_stats_table(cursor):
+    """Create match_stats table (shots, cards, sharp odds) if missing."""
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS match_stats (
+            match_id TEXT PRIMARY KEY,
+            season TEXT,
+            source TEXT DEFAULT 'football_data',
+            home_shots INTEGER,
+            away_shots INTEGER,
+            home_sot INTEGER,
+            away_sot INTEGER,
+            home_corners INTEGER,
+            away_corners INTEGER,
+            home_red INTEGER,
+            away_red INTEGER,
+            pinnacle_open_home REAL,
+            pinnacle_open_draw REAL,
+            pinnacle_open_away REAL,
+            pinnacle_close_home REAL,
+            pinnacle_close_draw REAL,
+            pinnacle_close_away REAL,
+            pinnacle_open_over25 REAL,
+            pinnacle_open_under25 REAL,
+            pinnacle_close_over25 REAL,
+            pinnacle_close_under25 REAL,
+            pinnacle_ah_line REAL,
+            pinnacle_close_ah_home REAL,
+            pinnacle_close_ah_away REAL,
+            betfair_close_home REAL,
+            betfair_close_draw REAL,
+            betfair_close_away REAL,
+            betfair_close_over25 REAL,
+            betfair_close_under25 REAL,
+            avg_close_home REAL,
+            avg_close_draw REAL,
+            avg_close_away REAL,
+            avg_close_over25 REAL,
+            avg_close_under25 REAL,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (match_id) REFERENCES matches(match_id)
+        )
+    ''')
+
+
+def init_db(db_path=None):
     """Initialize SQLite database for persistence."""
-    ensure_runtime_dirs()
-    conn = sqlite3.connect(DB_PATH)
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    if db_path is None:
+        ensure_runtime_dirs()
+    else:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(target_path)
     c = conn.cursor()
     
     # Matches table
@@ -278,6 +341,8 @@ def init_db():
             FOREIGN KEY (match_id) REFERENCES matches(match_id)
         )
     ''')
+
+    ensure_match_stats_table(c)
 
     # Lightweight migrations for databases created before the Range C/D work.
     _add_column_if_missing(c, 'matches', 'home_fatigue_score', 'REAL')

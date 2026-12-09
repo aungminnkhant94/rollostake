@@ -58,13 +58,14 @@ def _input_fingerprint():
     root = Path(__file__).resolve().parents[1]
     for name in ['config/settings.json', 'config/settings.py', 'analysis/edge_calculator.py',
                  'analysis/adjustment_layers.py', 'dashboard/generator.py',
-                 'analysis/paper_comparison.py', 'scripts/paper_comparison.py',
+                 'analysis/paper_comparison.py', 'analysis/shadow_validation.py',
+                 'scripts/paper_comparison.py',
                  'scripts/rebuild_card.py', 'utils/player_news.py',
                  'utils/prediction_safety.py', 'utils/odds_quality.py',
-                 'utils/forecast_history.py',
+                 'utils/forecast_history.py', 'utils/market_math.py',
                  'utils/context_reviews.py', 'utils/match_resolver.py', 'utils/team_normalizer.py',
                  'utils/league_standings.py',
-                 'models/dixon_coles.py', 'models/core.py', 'main.py']:
+                 'models/dixon_coles.py', 'models/xg_proxy.py', 'models/core.py', 'main.py']:
         digest.update((root / name).read_bytes())
     settings = load_settings()
     context_path = Path(settings.get('adjustment_layers', {}).get('manual_context_file', 'data/team_context.json'))

@@ -16,7 +16,8 @@ from unittest.mock import patch
 from analysis.adjustment_layers import AdjustmentLayerEngine
 from analysis.edge_calculator import Pick
 from analysis.paper_comparison import (
-    DampedRollingEngine, PriceAnchoredCalculator, PROTOCOL, VARIANTS,
+    DampedRollingEngine, EXTRA_VARIANTS, FeeAwarePriceAnchoredCalculator,
+    PriceAnchoredCalculator, PROTOCOL, VARIANTS,
     capture_comparison, evaluate_comparisons, mark_published, price_anchor,
     verify_capture, worker, _metrics,
 )
@@ -41,6 +42,17 @@ class ProbabilityTests(unittest.TestCase):
         self.assertAlmostEqual(price_anchor(.66,1/.57),.615)
         for p,o in [(float('nan'),2),(.6,1),(.6,float('inf')),(0,2)]:
             with self.assertRaises(ValueError):price_anchor(p,o)
+
+    def test_fee_aware_anchor_deducts_polymarket_sports_taker_fee(self):
+        pick = Pick('m', 'Home', 'Away', 'EPL', '2099-01-01', 'Over 2.5', 'OU', 0.60, 0.50, 20.0, 2.0, reasoning='Orig')
+        anchored = PriceAnchoredCalculator()._apply_settled_reliability(pick, 'D', {})
+        fee_anchored = FeeAwarePriceAnchoredCalculator()._apply_settled_reliability(pick, 'D', {})
+        # Anchored prob is 0.55 at odds 2.0 -> gross edge = +10.0%, net after 5% Polymarket sports fee (be=0.5125) = +7.3%.
+        self.assertAlmostEqual(anchored.model_prob, 0.55)
+        self.assertAlmostEqual(anchored.edge_pct, 10.0)
+        self.assertAlmostEqual(fee_anchored.model_prob, 0.55)
+        self.assertAlmostEqual(fee_anchored.edge_pct, 7.3)
+        self.assertEqual(fee_anchored.quality, 'CAUTION')
 
     def test_damping_reexecutes_later_layers_from_the_changed_rolling_value(self):
         settings={'adjustment_layers':{}}
@@ -111,6 +123,11 @@ class ProspectiveReportTests(unittest.TestCase):
             self.assertIsNone(card['net_pnl'])
         self.assertFalse(report['promotion_allowed'])
         self.assertEqual(before,self.db.read_bytes())
+        # Fee-aware diagnostic runs automatically without altering legacy gross-only net_pnl=None contract.
+        fee_diag = report['low_risk_fee_ev_trial']['current']['all_after_fee']
+        self.assertEqual(fee_diag['settled'], 1)
+        self.assertAlmostEqual(fee_diag['net_pnl'], 9.75, places=4)
+        self.assertEqual(set(report['model_v2_challengers']), set(EXTRA_VARIANTS))
 
     def test_unfinished_future_wrong_identity_and_postkickoff_records_are_not_scored(self):
         for status,home in [('scheduled','Home'),('completed','Other')]:
@@ -292,6 +309,54 @@ class SnapshotIntegrationTests(unittest.TestCase):
             self.assertFalse(report['checkpoint_reached'])
             self.assertTrue((root/'dashboard/index.html').exists())
             self.assertEqual(len(report['pending_fixtures']),3)
+
+    def test_model_v2_extra_variants_refit_and_evaluate_with_history_and_stats(self):
+        from analysis.paper_comparison import _recompute_model_v2
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'v2.db'
+            init_db(db)
+            now = datetime(2026, 2, 1, 12, tzinfo=timezone.utc)
+            teams = ['Alpha', 'Beta', 'Gamma', 'Delta']
+            with closing(sqlite3.connect(db)) as conn, conn:
+                idx = 0
+                for day in range(1, 61):
+                    h = teams[idx % len(teams)]
+                    a = teams[(idx + 1 + (idx // 4)) % len(teams)]
+                    if h == a:
+                        a = teams[(idx + 1) % len(teams)]
+                    mid = f'hist_{idx}'
+                    ko = (now - timedelta(days=65 - day)).isoformat()
+                    conn.execute(
+                        "INSERT INTO matches(match_id,home_team,away_team,league,kickoff,home_goals,away_goals,status) VALUES(?,?,?,?,?,?,?,'completed')",
+                        (mid, h, a, 'EPL', ko, 2 if idx % 3 else 1, 1 if idx % 2 else 0),
+                    )
+                    conn.execute(
+                        "INSERT INTO match_stats(match_id,season,home_shots,away_shots,home_sot,away_sot,home_corners,away_corners,home_red,away_red) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (mid, '2526', 14, 9, 6, 3, 5, 4, 0, 0),
+                    )
+                    idx += 1
+                future_ko = (now + timedelta(days=1)).isoformat()
+                conn.execute(
+                    "INSERT INTO matches(match_id,home_team,away_team,league,kickoff,status) VALUES(?,?,?,?,?,'scheduled')",
+                    ('upcoming_1', 'Alpha', 'Beta', 'EPL', future_ko),
+                )
+                conn.execute(
+                    "INSERT INTO predictions(match_id,lambda_h,lambda_a,prob_home_win,prob_draw,prob_away_win,prob_over_1_5,prob_over_2_5,prob_under_2_5,prob_btts_yes,calculated_at,model_status,model_league,training_matches,home_training_matches,away_training_matches) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    ('upcoming_1', 1.5, 1.1, 0.45, 0.25, 0.30, 0.72, 0.50, 0.50, 0.48, now.isoformat(), 'FITTED', 'EPL', 60, 20, 20),
+                )
+            settings = {'adjustment_layers': {'enabled': False}}
+            with patch('analysis.adjustment_layers.DB_PATH', db):
+                failures, updated = _recompute_model_v2(db, settings, {'upcoming_1'}, now)
+            self.assertEqual(failures, [])
+            self.assertEqual(updated, 1)
+            with closing(sqlite3.connect(db)) as conn:
+                row = conn.execute(
+                    "SELECT model_status, model_league, training_matches, lambda_h, lambda_a FROM predictions WHERE match_id='upcoming_1'"
+                ).fetchone()
+            self.assertEqual(row[0], 'FITTED')
+            self.assertEqual(row[1], 'EPL')
+            self.assertEqual(row[2], 60)
+            self.assertTrue(0.3 <= row[3] <= 5.0 and 0.3 <= row[4] <= 5.0)
 
 
 class PublicationIsolationTests(unittest.TestCase):

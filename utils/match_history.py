@@ -49,6 +49,17 @@ def reconcile_history(rows):
                 break
         if duplicate is None:
             group.append(row)
-        elif str(row.get('match_id') or '').startswith('espn_') and not str(group[duplicate].get('match_id') or '').startswith('espn_'):
-            group[duplicate] = row
+        else:
+            existing = group[duplicate]
+            if str(row.get('match_id') or '').startswith('espn_') and not str(existing.get('match_id') or '').startswith('espn_'):
+                merged = dict(row)
+                donor = existing
+            else:
+                merged = dict(existing)
+                donor = row
+            for extra_key, extra_val in donor.items():
+                if extra_key not in ('match_id', 'kickoff', 'home_team', 'away_team', 'league', 'home_goals', 'away_goals'):
+                    if merged.get(extra_key) is None and extra_val is not None:
+                        merged[extra_key] = extra_val
+            group[duplicate] = merged
     return [row for group in groups.values() for row in group]

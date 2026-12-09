@@ -23,13 +23,26 @@ from zoneinfo import ZoneInfo
 
 from analysis.adjustment_layers import AdjustmentLayerEngine
 from analysis.edge_calculator import EdgeCalculator
+from analysis.shadow_validation import EnrichedMatchResult, ModelV2DixonColes, supported_teams
 from config.paths import DB_PATH, PROJECT_ROOT
+from models.core import MATCH_STATS_COLUMNS
 from utils.forecast_history import utc_record_time
+from utils.market_math import DEFAULT_POLYMARKET_SPORTS_FEE_RATE, net_ev_fraction
+from utils.match_history import reconcile_history
 from utils.match_resolver import (
     format_kickoff_local, freeze_fixture_timezone, kickoff_result_window_elapsed, parse_kickoff_utc,
 )
 
 VARIANTS = ('current', 'price_anchor_half', 'rolling_form_damped')
+EXTRA_VARIANTS = ('model_v2_xg', 'model_v2_anchored_fee')
+MODEL_V2_PARAMS = {
+    'half_life_days': 180.0,
+    'ridge': 2.0,
+    'xg_weight': 0.50,
+    'red_card_weight': 0.65,
+    'history_limit': 380,
+    'fee_rate': DEFAULT_POLYMARKET_SPORTS_FEE_RATE,
+}
 PROTOCOL = {
     'version': 1,
     'price_anchor_weight': 0.5,
@@ -84,6 +97,26 @@ class PriceAnchoredCalculator(EdgeCalculator):
         return replace(calibrated, model_prob=round(probability, 3), book_prob=book,
                        edge_pct=round(edge * 100, 1), quality=self.classify_pick(edge),
                        reasoning='Paper price anchor after existing downside calibration. ' + calibrated.reasoning)
+
+
+class FeeAwarePriceAnchoredCalculator(PriceAnchoredCalculator):
+    """Paper-only 50/50 market anchor with silent Polymarket sports taker fee deduction."""
+
+    FEE_RATE = DEFAULT_POLYMARKET_SPORTS_FEE_RATE
+
+    def _apply_settled_reliability(self, pick, code, reliability):
+        anchored = super()._apply_settled_reliability(pick, code, reliability)
+        net_ev = net_ev_fraction(
+            min(max(anchored.model_prob, 1e-6), 1.0 - 1e-6),
+            anchored.odds,
+            fee_rate=self.FEE_RATE,
+        )
+        return replace(
+            anchored,
+            edge_pct=round(net_ev * 100, 1),
+            quality=self.classify_pick(net_ev),
+            reasoning=f'Paper fee-adjusted ({self.FEE_RATE:.0%} Polymarket sports curve). ' + anchored.reasoning,
+        )
 
 
 class DampedRollingEngine(AdjustmentLayerEngine):
@@ -285,6 +318,223 @@ def worker(reviewed, output):
         _compare_frozen_variants(reviewed, output)
 
 
+def _recompute_model_v2(db_path, settings, scope, cutoff):
+    """Refit Model V2 on exact-league frozen history and rerun all 14 context layers."""
+    if not scope:
+        return [], 0
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        placeholders = ','.join('?' for _ in scope)
+        upcoming = [dict(r) for r in conn.execute(
+            'SELECT * FROM matches WHERE match_id IN (' + placeholders + ') ORDER BY match_id',
+            sorted(scope),
+        )]
+        target_leagues = sorted({str(m['league']) for m in upcoming if m.get('league')})
+        if not target_leagues:
+            return [{'match_id': '*', 'reason': 'no scoped leagues'}], 0
+
+        has_stats = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='match_stats'"
+        ).fetchone() is not None
+        lg_placeholders = ','.join('?' for _ in target_leagues)
+        if has_stats:
+            stat_select = ', '.join(f's.{col}' for col in MATCH_STATS_COLUMNS)
+            hist_query = f"""
+                SELECT m.match_id, m.home_team, m.away_team, m.league, m.kickoff,
+                       m.home_goals, m.away_goals, {stat_select}
+                FROM matches m
+                LEFT JOIN match_stats s ON s.match_id = m.match_id
+                WHERE m.status='completed' AND m.home_goals IS NOT NULL AND m.away_goals IS NOT NULL
+                  AND m.league IN ({lg_placeholders})
+            """
+        else:
+            hist_query = f"""
+                SELECT match_id, home_team, away_team, league, kickoff, home_goals, away_goals
+                FROM matches
+                WHERE status='completed' AND home_goals IS NOT NULL AND away_goals IS NOT NULL
+                  AND league IN ({lg_placeholders})
+            """
+        reconciled = reconcile_history(conn.execute(hist_query, target_leagues).fetchall())
+
+        from datetime import timedelta
+        by_league = defaultdict(list)
+        for row in reconciled:
+            ko = parse_kickoff_utc(row['kickoff'])
+            if ko is None or ko + timedelta(minutes=105) > cutoff:
+                continue
+            if str(row['match_id']).lower().startswith(('demo', 'sample')):
+                continue
+            stats = {col: row[col] for col in MATCH_STATS_COLUMNS if col in row and row[col] is not None}
+            by_league[row['league']].append(EnrichedMatchResult(
+                row['home_team'], row['away_team'], row['home_goals'], row['away_goals'],
+                row['kickoff'], row['league'], stats=stats or None,
+            ))
+
+        fitted_models = {}
+        league_errors = {}
+        for league in target_leagues:
+            train = by_league.get(league, [])
+            if len(train) < 20:
+                league_errors[league] = f'fewer than 20 completed exact-league matches ({len(train)})'
+                continue
+            try:
+                fitted_models[league] = ModelV2DixonColes(
+                    cutoff,
+                    half_life_days=MODEL_V2_PARAMS['half_life_days'],
+                    ridge=MODEL_V2_PARAMS['ridge'],
+                    xg_weight=MODEL_V2_PARAMS['xg_weight'],
+                    red_card_weight=MODEL_V2_PARAMS['red_card_weight'],
+                    history_limit=MODEL_V2_PARAMS['history_limit'],
+                ).fit(train)
+            except (ValueError, ArithmeticError) as exc:
+                league_errors[league] = str(exc)
+
+        engine = AdjustmentLayerEngine(settings)
+        failures = []
+        updated = 0
+        for match in upcoming:
+            mid = match['match_id']
+            league = match['league']
+            pred_row = conn.execute('SELECT * FROM predictions WHERE match_id=?', (mid,)).fetchone()
+            if not pred_row:
+                failures.append({'match_id': mid, 'reason': 'missing baseline forecast'})
+                continue
+            model = fitted_models.get(league)
+            if model is None:
+                conn.execute("UPDATE predictions SET model_status='UNAVAILABLE' WHERE match_id=?", (mid,))
+                failures.append({'match_id': mid, 'reason': league_errors.get(league, 'league model unavailable')})
+                continue
+            probe = EnrichedMatchResult(match['home_team'], match['away_team'], 0, 0, match['kickoff'], league)
+            if not supported_teams(model, probe):
+                conn.execute("UPDATE predictions SET model_status='UNAVAILABLE' WHERE match_id=?", (mid,))
+                failures.append({'match_id': mid, 'reason': 'insufficient team training support in Model V2 fit'})
+                continue
+            try:
+                base_pred = model.predict(match['home_team'], match['away_team'])
+                adjusted = engine.apply(match, base_pred)
+            except (ValueError, TypeError, ArithmeticError) as exc:
+                conn.execute("UPDATE predictions SET model_status='UNAVAILABLE' WHERE match_id=?", (mid,))
+                failures.append({'match_id': mid, 'reason': str(exc)})
+                continue
+            columns = (
+                'lambda_h', 'lambda_a', 'prob_home_win', 'prob_draw', 'prob_away_win',
+                'prob_over_1_5', 'prob_over_2_5', 'prob_under_2_5', 'prob_btts_yes',
+                'adj_prob_home', 'adj_prob_draw', 'adj_prob_away', 'adjustment_note',
+                'model_status', 'model_league', 'training_matches',
+                'home_training_matches', 'away_training_matches',
+            )
+            conn.execute(
+                'UPDATE predictions SET ' + ','.join(k + '=?' for k in columns) + ' WHERE match_id=?',
+                [adjusted[k] for k in columns] + [mid],
+            )
+            conn.execute('DELETE FROM prediction_adjustment_layers WHERE match_id=?', (mid,))
+            for move in adjusted['layers']:
+                conn.execute(
+                    '''INSERT INTO prediction_adjustment_layers
+                       (match_id, layer_no, layer_name, home_before, away_before,
+                        home_after, away_after, note, active, evidence_state, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (
+                        mid, move.layer_no, move.layer_name,
+                        round(move.home_before, 4), round(move.away_before, 4),
+                        round(move.home_after, 4), round(move.away_after, 4),
+                        move.note, int(move.active), move.evidence_state,
+                        pred_row['calculated_at'],
+                    ),
+                )
+            updated += 1
+        conn.commit()
+    return failures, updated
+
+
+def _run_frozen_variant(variant, pool_db, latest, draft, settings, card_module, dashboard_module, evidence_cache, now):
+    Path(DB_PATH).write_bytes(pool_db)
+    if variant == 'price_anchor_half':
+        card_module.EdgeCalculator = PriceAnchoredCalculator
+    elif variant == 'model_v2_anchored_fee':
+        card_module.EdgeCalculator = FeeAwarePriceAnchoredCalculator
+    else:
+        card_module.EdgeCalculator = EdgeCalculator
+    dashboard_module.EdgeCalculator = card_module.EdgeCalculator
+    try:
+        recompute_exclusions = []
+        if variant == 'rolling_form_damped':
+            recompute_exclusions = _recompute_damped(DB_PATH, settings, {r['match_id'] for r in latest.values()})
+        elif variant in EXTRA_VARIANTS:
+            recompute_exclusions, updated = _recompute_model_v2(
+                DB_PATH, settings, {r['match_id'] for r in latest.values()}, now
+            )
+            if updated == 0:
+                return {
+                    'status': 'UNAVAILABLE',
+                    'reason': 'no fixtures had sufficient exact-league history for Model V2 refit',
+                    'singles': [], 'new_parleys': [], 'forecasts': [],
+                    'recompute_exclusions': recompute_exclusions,
+                }
+        proposed, _, calc = card_module.draft_card(league=draft.get('league'))
+        raw = {_key(asdict(p)): p for p in calc.generate_picks(league=draft.get('league'), min_edge=-1.0)}
+        reliability = calc._settled_market_reliability()
+        leg_reliability = calc._settled_parley_reliability()
+        traps = calc._loss_trap_segments()
+        stake_slots = {
+            band: calc._range_bank_state(band, config)['stake_slots']
+            for band, config in calc.range_configs.items()
+        }
+        eligible_legs = {_key(r) for r in dashboard_module.DashboardGenerator(initialize=False)._parley_candidates()}
+        selected = {(_key(r), r['range_code']) for r in proposed['singles']}
+        selected.update((_key(r), 'P') for slip in proposed['new_parleys'] for r in slip['legs'])
+        forecasts = []
+        for key, quote in latest.items():
+            pick = raw.get(key)
+            if pick is not None and key not in evidence_cache:
+                evidence_cache[key] = card_module._evidence_blockers([asdict(pick)], calc.bookmaker)
+            for band in ('D', 'C', 'P'):
+                reason = []
+                probability = None
+                evidence_issues = []
+                if pick is None:
+                    reason.append('unsupported, missing forecast or production eligibility gate')
+                else:
+                    adjusted = calc._apply_settled_reliability(pick, 'D' if band == 'P' else band, reliability)
+                    if band == 'P':
+                        leg = calc._apply_settled_reliability(pick, 'P', leg_reliability)
+                        if leg.model_prob < adjusted.model_prob:
+                            adjusted = leg
+                        if key not in eligible_legs:
+                            reason.append('parley probability, price, context or learned-loss gate')
+                    else:
+                        config = calc.range_configs.get(band)
+                        if config is None:
+                            reason.append('inactive risk band')
+                        else:
+                            if stake_slots[band] <= 0: reason.append('bank below stake or fully reserved')
+                            if not config.min_odds <= adjusted.odds <= config.max_odds: reason.append('odds band')
+                            if adjusted.edge_pct / 100 < config.min_edge: reason.append('minimum edge')
+                            if adjusted.model_prob < config.min_model_prob: reason.append('minimum probability')
+                            if adjusted.quality == 'SKIP': reason.append('quality')
+                            if not calc._range_filter_match(adjusted, config): reason.append('range/context filter')
+                            if calc._is_hard_loss_trap(adjusted, band, traps) or calc._matches_loss_trap(adjusted, band, traps): reason.append('learned loss trap')
+                    probability = adjusted.model_prob
+                    evidence_issues = evidence_cache[key]
+                    reason.extend(evidence_issues)
+                is_selected = (key, band) in selected
+                if not is_selected and not reason:
+                    reason.append('ranking, market capacity or existing/cross-card exposure')
+                forecasts.append({k: quote[k] for k in ('match_id', 'home_team', 'away_team', 'league', 'kickoff', 'market', 'selection', 'odds', 'scraped_at', 'prediction_at')} | {
+                    'band': band, 'model_prob': probability, 'selected': is_selected,
+                    'rejections': reason, 'eligible_for_scoring': probability is not None and not evidence_issues and not pick.missing_context,
+                })
+        return {
+            'status': 'READY' if not proposed['blockers'] else 'BLOCKED',
+            'singles': proposed['singles'], 'new_parleys': proposed['new_parleys'],
+            'blockers': proposed['blockers'], 'forecasts': forecasts,
+            'context_blocks': proposed['context_blocks'], 'production_exclusions': proposed['production_exclusions'],
+            'recompute_exclusions': recompute_exclusions,
+        }
+    except (ValueError, sqlite3.Error) as exc:
+        return {'status': 'UNAVAILABLE', 'reason': str(exc), 'singles': [], 'new_parleys': [], 'forecasts': []}
+
+
 def _compare_frozen_variants(reviewed, output):
     from config.settings import load_settings
     import dashboard.generator as dashboard_module
@@ -292,7 +542,7 @@ def _compare_frozen_variants(reviewed, output):
     draft = _read(reviewed)
     settings = load_settings()
     original = Path(DB_PATH).read_bytes()
-    result = {'variants': {}, 'protocol': PROTOCOL}
+    result = {'variants': {}, 'extra_variants': {}, 'model_v2_params': MODEL_V2_PARAMS, 'protocol': PROTOCOL}
     evidence_cache = {}
     with closing(_ro(DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
@@ -320,76 +570,13 @@ def _compare_frozen_variants(reviewed, output):
     pool_db = Path(DB_PATH).read_bytes()
     try:
         for variant in VARIANTS:
-            Path(DB_PATH).write_bytes(pool_db)
-            card_module.EdgeCalculator = PriceAnchoredCalculator if variant == 'price_anchor_half' else EdgeCalculator
-            dashboard_module.EdgeCalculator = card_module.EdgeCalculator
-            try:
-                recompute_exclusions = []
-                if variant == 'rolling_form_damped':
-                    recompute_exclusions = _recompute_damped(DB_PATH, settings, {r['match_id'] for r in latest.values()})
-                proposed, _, calc = card_module.draft_card(league=draft.get('league'))
-                raw = {_key(asdict(p)): p for p in calc.generate_picks(league=draft.get('league'), min_edge=-1.0)}
-                reliability = calc._settled_market_reliability()
-                leg_reliability = calc._settled_parley_reliability()
-                traps = calc._loss_trap_segments()
-                stake_slots = {
-                    band: calc._range_bank_state(band, config)['stake_slots']
-                    for band, config in calc.range_configs.items()
-                }
-                eligible_legs = {_key(r) for r in dashboard_module.DashboardGenerator(initialize=False)._parley_candidates()}
-                selected = {(_key(r), r['range_code']) for r in proposed['singles']}
-                selected.update((_key(r), 'P') for slip in proposed['new_parleys'] for r in slip['legs'])
-                forecasts = []
-                for key, quote in latest.items():
-                    pick = raw.get(key)
-                    if pick is not None and key not in evidence_cache:
-                        evidence_cache[key] = card_module._evidence_blockers([asdict(pick)], calc.bookmaker)
-                    for band in ('D', 'C', 'P'):
-                        reason = []
-                        probability = None
-                        evidence_issues = []
-                        if pick is None:
-                            reason.append('unsupported, missing forecast or production eligibility gate')
-                        else:
-                            adjusted = calc._apply_settled_reliability(pick, 'D' if band=='P' else band, reliability)
-                            if band == 'P':
-                                leg = calc._apply_settled_reliability(pick, 'P', leg_reliability)
-                                if leg.model_prob < adjusted.model_prob:
-                                    adjusted = leg
-                                if key not in eligible_legs:
-                                    reason.append('parley probability, price, context or learned-loss gate')
-                            else:
-                                config = calc.range_configs.get(band)
-                                if config is None:
-                                    reason.append('inactive risk band')
-                                else:
-                                    if stake_slots[band] <= 0: reason.append('bank below stake or fully reserved')
-                                    if not config.min_odds <= adjusted.odds <= config.max_odds: reason.append('odds band')
-                                    if adjusted.edge_pct/100 < config.min_edge: reason.append('minimum edge')
-                                    if adjusted.model_prob < config.min_model_prob: reason.append('minimum probability')
-                                    if adjusted.quality == 'SKIP': reason.append('quality')
-                                    if not calc._range_filter_match(adjusted,config): reason.append('range/context filter')
-                                    if calc._is_hard_loss_trap(adjusted,band,traps) or calc._matches_loss_trap(adjusted,band,traps): reason.append('learned loss trap')
-                            probability = adjusted.model_prob
-                            evidence_issues = evidence_cache[key]
-                            reason.extend(evidence_issues)
-                        is_selected = (key, band) in selected
-                        if not is_selected and not reason:
-                            reason.append('ranking, market capacity or existing/cross-card exposure')
-                        forecasts.append({k:quote[k] for k in ('match_id','home_team','away_team','league','kickoff','market','selection','odds','scraped_at','prediction_at')} | {
-                            'band':band, 'model_prob':probability, 'selected':is_selected,
-                            'rejections':reason, 'eligible_for_scoring':probability is not None and not evidence_issues and not pick.missing_context,
-                        })
-                result['variants'][variant] = {
-                    'status':'READY' if not proposed['blockers'] else 'BLOCKED',
-                    'singles':proposed['singles'], 'new_parleys':proposed['new_parleys'],
-                    'blockers':proposed['blockers'], 'forecasts':forecasts,
-                    'context_blocks':proposed['context_blocks'], 'production_exclusions':proposed['production_exclusions'],
-                    'recompute_exclusions':recompute_exclusions,
-                }
-            except (ValueError, sqlite3.Error) as exc:
-                result['variants'][variant] = {'status':'UNAVAILABLE', 'reason':str(exc),
-                    'singles':[], 'new_parleys':[], 'forecasts':[]}
+            result['variants'][variant] = _run_frozen_variant(
+                variant, pool_db, latest, draft, settings, card_module, dashboard_module, evidence_cache, now
+            )
+        for extra in EXTRA_VARIANTS:
+            result['extra_variants'][extra] = _run_frozen_variant(
+                extra, pool_db, latest, draft, settings, card_module, dashboard_module, evidence_cache, now
+            )
         _write(output, result)
     finally:
         Path(DB_PATH).write_bytes(original)
@@ -483,8 +670,38 @@ def _low_risk_under_25_trial(rows):
     return result
 
 
+def _fee_aware_low_risk_trial(rows, *, fee_rate=DEFAULT_POLYMARKET_SPORTS_FEE_RATE):
+    """Paper-only diagnostic applying Polymarket sports taker fee and OU / edge filters."""
+    rows = list(rows)
+    fee_rows = []
+    for row in rows:
+        ask = 1.0 / float(row['odds'])
+        est_fee = float(row['stake']) * fee_rate * (1.0 - ask)
+        net_ev = net_ev_fraction(min(max(float(row['model_prob']), 1e-6), 1.0 - 1e-6), float(row['odds']), fee_rate=fee_rate)
+        fee_rows.append(dict(row, cost=est_fee, _est_net_ev=net_ev))
+
+    def _subset(predicate):
+        kept = [r for r in fee_rows if predicate(r)]
+        return _metrics(kept)
+
+    return {
+        'fee_rate': fee_rate,
+        'all_after_fee': _subset(lambda r: True),
+        'net_ev_ge_5pct': _subset(lambda r: r['_est_net_ev'] >= 0.05),
+        'ou_only_after_fee': _subset(lambda r: str(r.get('market') or '').upper() == 'OU'),
+        'ou_and_keep_after_fee': _subset(
+            lambda r: str(r.get('market') or '').upper() == 'OU' and float(r.get('edge_pct') or (r['model_prob'] * r['odds'] - 1) * 100) < 25.0
+        ),
+    }
+
+
 def evaluate_comparisons(*, db_path=DB_PATH, store=None, now=None, costs=None):
     """Read immutable forecasts and verified completed ledger scores only."""
+    with freeze_fixture_timezone():
+        return _evaluate_comparisons_impl(db_path=db_path, store=store, now=now, costs=costs)
+
+
+def _evaluate_comparisons_impl(*, db_path=DB_PATH, store=None, now=None, costs=None):
     now = now or _now()
     store = Path(store or Path(db_path).parent / 'paper_comparison')
     cost_input = _read(costs) if costs is not None else {}
@@ -495,10 +712,14 @@ def evaluate_comparisons(*, db_path=DB_PATH, store=None, now=None, costs=None):
         raise ValueError('Costs must be explicit finite nonnegative amounts by decision ID')
     report = {'protocol':PROTOCOL,'as_of':now.isoformat(),'status':'WAITING_FOR_FIRST_FUTURE_CARD',
               'published_batches':0,'completed_weeks':0,'checkpoint_reached':False,
-              'promotion_allowed':False,'variants':{},'batches':[], 'errors':[],
+              'promotion_allowed':False,'variants':{},'model_v2_challengers':{},'batches':[], 'errors':[],
               'decisions':[], 'exposure_exclusions':[], 'cost_basis':cost_input.get('basis'),
               'weekly_coverage':{}, 'capture_failures':[], 'pending_fixtures':[],
               'low_risk_under_25_trial':_low_risk_under_25_trial(()),
+              'low_risk_fee_ev_trial':{
+                  'current': _fee_aware_low_risk_trial(()),
+                  'price_anchor_half': _fee_aware_low_risk_trial(()),
+              },
               'limitations':['Gross saved-price paper returns; verified execution costs/fills unavailable.',
                   'Common production history, pending exposure and bank at each publication; not autonomous alternate-history strategies.',
                   'Repeated refreshes deduplicate outcomes; weeks, not publication calls, determine the checkpoint.']}
@@ -512,6 +733,10 @@ def evaluate_comparisons(*, db_path=DB_PATH, store=None, now=None, costs=None):
     forecasts = {v:{} for v in VARIANTS}
     selections = {v:{b:{} for b in ('D','C','P')} for v in VARIANTS}
     exposure = {v:set() for v in VARIANTS}
+    extra_forecasts = {v:{} for v in EXTRA_VARIANTS}
+    extra_selections = {v:{b:{} for b in ('D','C','P')} for v in EXTRA_VARIANTS}
+    extra_exposure = {v:set() for v in EXTRA_VARIANTS}
+    extra_week_ready = {v: defaultdict(list) for v in EXTRA_VARIANTS}
     pending_fixtures = {}
     def need_result(row, outcome):
         if outcome is None:
@@ -607,6 +832,38 @@ def evaluate_comparisons(*, db_path=DB_PATH, store=None, now=None, costs=None):
                 batch['variants'][variant]={'status':'READY','new_low_risk':sum(r['range_code']=='D' for r in entry['singles']),
                     'low_risk_target_met_in_batch':8<=sum(r['range_code']=='D' for r in entry['singles'])<=10,
                     'new_slips':len(entry['new_parleys']),'pending':sum(r['result'] is None for r in new)}
+            for extra in EXTRA_VARIANTS:
+                entry = (data.get('extra_variants') or {}).get(extra)
+                if not entry or entry.get('status') != 'READY':
+                    continue
+                extra_new = []
+                extra_scoring = []
+                extra_ready = True
+                for r in entry.get('forecasts', []):
+                    kickoff = parse_kickoff_utc(r['kickoff'])
+                    if not kickoff or kickoff <= published or not r.get('eligible_for_scoring'):
+                        continue
+                    row = dict(r, result=_outcome(conn, r, now))
+                    extra_forecasts[extra].setdefault((_key(r), r['band']), row)
+                    extra_scoring.append(row)
+                for r in entry.get('singles', []):
+                    if parse_kickoff_utc(r['kickoff']) <= published:
+                        extra_ready = False
+                        continue
+                    outcome = _outcome(conn, r, now)
+                    row = dict(r, result=outcome, pnl=(r['stake'] * (r['odds'] - 1) if outcome == 'win' else -r['stake'] if outcome == 'loss' else 0))
+                    row['publication_week'] = week
+                    row['published_at'] = published
+                    if r['match_id'] in extra_exposure[extra]:
+                        continue
+                    extra_exposure[extra].add(r['match_id'])
+                    identity = json.dumps([path.name, extra, r['range_code'], _key(r)], separators=(',', ':'))
+                    row['decision_id'] = hashlib.sha256(identity.encode()).hexdigest()
+                    row['cost'] = cost_values.get(row['decision_id'])
+                    extra_selections[extra][r['range_code']].setdefault(r['match_id'], row)
+                    extra_new.append(row)
+                extra_ready = extra_ready and bool(extra_scoring) and all(r['result'] is not None for r in extra_new + extra_scoring)
+                extra_week_ready[extra][week].append(extra_ready)
             week_ready[week].append(all_ready)
             report['batches'].append(batch)
     common = set.intersection(*(set(forecasts[v]) for v in VARIANTS)) if captures else set()
@@ -623,6 +880,23 @@ def evaluate_comparisons(*, db_path=DB_PATH, store=None, now=None, costs=None):
         report['weekly_coverage'][variant]=counts
     report['completed_weeks']=sum(all(x) for x in week_ready.values())
     report['low_risk_under_25_trial'] = _low_risk_under_25_trial(selections['current']['D'].values())
+    report['low_risk_fee_ev_trial'] = {
+        'current': _fee_aware_low_risk_trial(selections['current']['D'].values()),
+        'price_anchor_half': _fee_aware_low_risk_trial(selections['price_anchor_half']['D'].values()),
+    }
+    for extra in EXTRA_VARIANTS:
+        report['model_v2_challengers'][extra] = {
+            'forecast_scores': {
+                band: _metrics([r for r in extra_forecasts[extra].values() if r['band'] == band])
+                for band in ('D', 'C', 'P')
+            },
+            'paper_cards': {
+                band: _metrics(list(rows.values()))
+                for band, rows in extra_selections[extra].items()
+            },
+            'low_risk_fee_diagnostic': _fee_aware_low_risk_trial(extra_selections[extra]['D'].values()),
+            'completed_weeks': sum(all(x) for x in extra_week_ready[extra].values()),
+        }
     report['pending_fixtures']=sorted(pending_fixtures.values(),key=lambda r:parse_kickoff_utc(r['kickoff']))
     report['paired_forecast_keys']=len(common)
     report['paired_forecast_scope']='Same match, market, selection and band, first eligible pre-kickoff forecast in each version; selections from one match are correlated.'
